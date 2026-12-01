@@ -26,8 +26,11 @@ const CAMPOS = `
 export default async function CaptacionesPage() {
   const user = await getCurrentUser();
   if (!user?.profile) redirect('/login');
-  // Captaciones es un módulo de administración: solo admins.
-  if (user.profile.rol !== 'admin') redirect('/dashboard');
+  // Administradores y asesores (desde el 1 dic 2026 los asesores también
+  // captan). La página lee con la sesión de quien entra, así que la RLS
+  // reparte: el admin ve todo; un asesor, la bolsa por aprobar y lo que ya
+  // tomó. La cola y la importación por lote siguen siendo de administración.
+  if (!['admin', 'asesor'].includes(user.profile.rol)) redirect('/dashboard');
 
   const supabase = await createClient();
 

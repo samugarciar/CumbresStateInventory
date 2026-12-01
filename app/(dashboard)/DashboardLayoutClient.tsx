@@ -63,7 +63,7 @@ const GRUPOS_MENU: { titulo: string; enlaces: EnlaceMenu[] }[] = [
         : []),
       { href: '/inmuebles', label: 'Inmuebles', icono: Building2, roles: ['admin', 'asesor'], activo: empiezaCon('/inmuebles') },
       { href: '/inventarios', label: 'Inventarios', icono: ClipboardList, roles: ['admin', 'asesor'], activo: empiezaCon('/inventarios') },
-      { href: '/captaciones', label: 'Captaciones', icono: Handshake, roles: ['admin'], activo: empiezaCon('/captaciones') },
+      { href: '/captaciones', label: 'Captaciones', icono: Handshake, roles: ['admin', 'asesor'], activo: empiezaCon('/captaciones') },
     ],
   },
   {
