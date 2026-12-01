@@ -40,7 +40,22 @@ function ubicacionKey(unidad: string | null, direccion: string): string {
   return (u !== '' ? u : direccion).trim().toLowerCase();
 }
 
-// Cuenta cuántos inmuebles activos quedan cubiertos por la franja de un inmueble
+// Una franja nueva solo se abre sobre un inmueble que se está mostrando. El
+// formulario ya lista solo esos; esto cubre una página que quedó abierta
+// mientras el inmueble se arrendaba. Con una franja sobre un arrendado el bot
+// no ofrece ese horario, y quien la creó cree que sí (Andalucía, 30 nov 2026).
+const INMUEBLE_NO_DISPONIBLE =
+  'Ese inmueble ya no está disponible. Elige uno de los que se están mostrando.';
+
+async function inmuebleDisponible(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  inmuebleId: string
+): Promise<boolean> {
+  const { data } = await supabase.from('inmuebles').select('estado').eq('id', inmuebleId).maybeSingle();
+  return data?.estado === 'disponible';
+}
+
+// Cuenta cuántos inmuebles disponibles quedan cubiertos por la franja de un inmueble
 async function contarInmueblesCubiertos(supabase: any, inmuebleId: string): Promise<number> {
   const { data: base } = await supabase
     .from('inmuebles')
@@ -53,7 +68,7 @@ async function contarInmueblesCubiertos(supabase: any, inmuebleId: string): Prom
     .from('inmuebles')
     .select('id, unidad, direccion')
     .eq('inmobiliaria_id', base.inmobiliaria_id)
-    .neq('estado', 'inactivo');
+    .eq('estado', 'disponible');
 
   const key = ubicacionKey(base.unidad, base.direccion);
   return (candidatos || []).filter(
@@ -103,6 +118,10 @@ export async function crearFranjaHoraria(data: FranjaData) {
 
     if (await asesorInactivoEnFuturo(supabase, data.asesor_id, data.fecha)) {
       return { success: false, error: 'Ese asesor está inactivo. Elige otro asesor.' };
+    }
+
+    if (!(await inmuebleDisponible(supabase, data.inmueble_id))) {
+      return { success: false, error: INMUEBLE_NO_DISPONIBLE };
     }
 
     // Validar que no exista overlap con otra franja del mismo asesor en la misma fecha/hora
@@ -173,6 +192,20 @@ export async function actualizarFranjaHoraria(id: string, data: FranjaData) {
 
     if (await asesorInactivoEnFuturo(supabase, data.asesor_id, data.fecha)) {
       return { success: false, error: 'Ese asesor está inactivo. Elige otro asesor.' };
+    }
+
+    // Solo al CAMBIAR de inmueble: una franja que ya estaba sobre uno que se
+    // arrendó después se puede seguir editando (hora, asesor) tal como está.
+    const { data: franjaActual } = await supabase
+      .from('franjas_horarias')
+      .select('inmueble_id')
+      .eq('id', id)
+      .maybeSingle();
+    if (
+      franjaActual?.inmueble_id !== data.inmueble_id &&
+      !(await inmuebleDisponible(supabase, data.inmueble_id))
+    ) {
+      return { success: false, error: INMUEBLE_NO_DISPONIBLE };
     }
 
     // Validar overlap excluyendo la franja actual
