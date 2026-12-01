@@ -15,6 +15,7 @@ import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { fotosDeInmueble } from '@/lib/fotos';
+import { enlaceWebDeInmueble, publicadoEnLaWeb } from '@/lib/enlace-inmueble';
 import { esBsuid } from '@/lib/whatsapp/remitente';
 import { lugarDeVisita, type DatosDelLugar } from '@/lib/lugar-de-visita';
 import type { BaseMessage } from '@langchain/core/messages';
@@ -879,6 +880,26 @@ export function crearToolsAgenteComercial(
       .split(/\s+/)
       .filter((t) => t.length >= 3 && !RUIDO_TOKENS.has(t));
 
+  // Plantilla del enlace a la página web de la inmobiliaria (ver
+  // lib/enlace-inmueble.ts). Se lee una vez por turno y solo si el cliente
+  // pide fotos. Cualquier fallo —la columna aún no existe, la fila no tiene
+  // plantilla— devuelve null y las fotos salen por la galería, como siempre.
+  let plantillaWeb: Promise<string | null> | undefined;
+  const plantillaWebDeInmueble = () =>
+    (plantillaWeb ??= (async () => {
+      try {
+        const { data, error } = await supabase
+          .from('inmobiliarias')
+          .select('web_inmueble_url')
+          .eq('id', inmobiliariaId)
+          .maybeSingle();
+        if (error) return null;
+        return (data as { web_inmueble_url?: string | null } | null)?.web_inmueble_url ?? null;
+      } catch {
+        return null;
+      }
+    })());
+
   // Las fotos existen (82 de 84 inmuebles disponibles, ~18 c/u, sincronizadas
   // del ERP y públicas), pero el agente no las veía y por eso decía "no tengo
   // fotos cargadas en el sistema" y hasta inventaba URLs que daban 404
@@ -966,13 +987,15 @@ export function crearToolsAgenteComercial(
 
       const { data, error: errorInmuebles } = await supabase
         .from('inmuebles')
-        .select('titulo,unidad,direccion,precio,precio_oferta,tipo_transaccion,imagenes,arrendasoft_id')
+        .select('titulo,unidad,direccion,precio,precio_oferta,tipo_inmueble,tipo_transaccion,imagenes,arrendasoft_id,estado_erp')
         .eq('inmobiliaria_id', inmobiliariaId)
         .in('id', ids);
       if (errorInmuebles) return registrar('obtener_fotos', args, { error: errorInmuebles.message });
 
+      // `enWeb` se decide ANTES de conPrecioEfectivo, que se lleva el
+      // precio_oferta: la regla necesita comparar los dos precios.
       const props = (data ?? [])
-        .map(conPrecioEfectivo)
+        .map((p) => ({ ...conPrecioEfectivo(p), enWeb: publicadoEnLaWeb(p) }))
         .map((p) => ({ ...p, fotosOk: fotosDeInmueble(p.imagenes) }))
         .filter((p) => p.fotosOk.length > 0 && p.arrendasoft_id);
 
@@ -988,10 +1011,12 @@ export function crearToolsAgenteComercial(
         });
       }
 
-      // Un enlace a la galería en vez de las URLs crudas del ERP: el campo de
-      // Kommo admite 256 caracteres y cada URL del ERP mide ~99, así que solo
-      // cabía una por mensaje. Este enlace mide ~52, cabe con texto, se ve con
-      // la marca y muestra TODAS las fotos (~18) en vez de las 4 que cabían.
+      // Un enlace por inmueble en vez de las URLs crudas del ERP (cada una
+      // mide ~99 caracteres y solo cabían 4 fotos de ~18). Desde el 1 dic es
+      // la publicación en la página web de la inmobiliaria cuando el inmueble
+      // está publicado, y la galería propia (/f/<código>) cuando no: ofertado
+      // a mano, empalme o canon de oferta distinto al del ERP. La regla y sus
+      // razones están en lib/enlace-inmueble.ts.
       // El resolver no sabe de arriendo/venta, y en Mi Mundo conviven 6
       // arriendos con 2 ventas de $280 millones: sin esto, un cliente que
       // pregunta por arriendo puede recibir la galería de un apartamento en
@@ -1004,7 +1029,13 @@ export function crearToolsAgenteComercial(
       const elegibles = delTipo.length > 0 ? delTipo : props;
 
       const base = process.env.NEXT_PUBLIC_APP_URL || 'https://cumbres-state-inventory.vercel.app';
-      const mostrados = elegibles.slice(0, 3);
+      const plantilla = await plantillaWebDeInmueble();
+      const mostrados = elegibles.slice(0, 3).map((p) => {
+        const web = p.enWeb ? enlaceWebDeInmueble(plantilla, p) : null;
+        return { ...p, enlace: web ?? `${base}/f/${p.arrendasoft_id}`, esWeb: !!web };
+      });
+      const hayWeb = mostrados.some((p) => p.esWeb);
+      const hayGaleria = mostrados.some((p) => !p.esWeb);
 
       // Un texto de unidad pelada ("Mi Mundo") resuelve a 8 inmuebles y antes
       // se devolvían 3 en silencio, siempre los mismos: si el cliente estaba
@@ -1022,7 +1053,8 @@ export function crearToolsAgenteComercial(
           precio: p.precio,
           tipo_transaccion: p.tipo_transaccion,
           total_fotos: p.fotosOk.length,
-          galeria: `${base}/f/${p.arrendasoft_id}`,
+          enlace: p.enlace,
+          tipo_enlace: p.esWeb ? 'pagina_web' : 'galeria_de_fotos',
         })),
         mensaje:
           (ningunoDelTipo
@@ -1036,7 +1068,13 @@ export function crearToolsAgenteComercial(
               'llamar esta tool agregando el número de apartamento. Si pidió ver opciones en general, ' +
               'ofrécele máximo 2 de estos enlaces. '
             : '') +
-          'Comparte el enlace de `galeria` TAL CUAL — ahí el cliente ve todas las fotos del inmueble. ' +
+          'Comparte el `enlace` TAL CUAL — ahí el cliente ve todas las fotos del inmueble. ' +
+          (hayWeb
+            ? 'Cuando `tipo_enlace` es "pagina_web", es la publicación del inmueble en nuestra página web. '
+            : '') +
+          (hayGaleria && hayWeb
+            ? 'Cuando es "galeria_de_fotos", es una galería solo con las fotos. '
+            : '') +
           'Un enlace por inmueble, nunca más de 2 en el mismo mensaje. PROHIBIDO inventar o modificar la URL.',
       });
     },
