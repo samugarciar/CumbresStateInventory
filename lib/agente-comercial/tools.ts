@@ -17,6 +17,14 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { fotosDeInmueble } from '@/lib/fotos';
 import { esBsuid } from '@/lib/whatsapp/remitente';
 import { lugarDeVisita, type DatosDelLugar } from '@/lib/lugar-de-visita';
+import type { BaseMessage } from '@langchain/core/messages';
+import {
+  celularDichoEnElChat,
+  elegirReintento,
+  esErrorDeAmbiguedad,
+  type Candidato,
+  type UsoDeHerramienta,
+} from './contexto-agenda';
 
 // Postgres `ilike` ignora mayúsculas pero NO tildes: buscar "Niquía" (bien
 // escrito) contra un barrio guardado como "Niquia" devuelve CERO resultados.
@@ -240,14 +248,26 @@ function conPistaDeReintento(salida: Record<string, unknown>, texto: string): Re
   if (/varios inmuebles|una sola unidad/i.test(err)) {
     return {
       ...salida,
-      mensaje:
-        'Ese texto coincide con varios inmuebles. Si el cliente ya te dijo cuál (número de ' +
-        'apartamento o código), vuelve a llamar la herramienta agregándolo. Pregúntaselo solo si ' +
-        'de verdad no lo sabes.',
+      mensaje: Array.isArray(salida.opciones)
+        ? 'Ese texto coincide con los inmuebles de `opciones`. Si por la conversación sabes cuál es, ' +
+          'vuelve a llamar esta MISMA herramienta poniendo su `codigo` como texto. Si no lo sabes, ' +
+          'pregúntale al cliente cuál de ellos (por precio o habitaciones) y regístrala cuando ' +
+          'responda. NO escales por esto ni le digas que hubo un error.'
+        : 'Ese texto coincide con varios inmuebles. Si el cliente ya te dijo cuál (número de ' +
+          'apartamento o código), vuelve a llamar la herramienta agregándolo. Pregúntaselo solo si ' +
+          'de verdad no lo sabes.',
     };
   }
   return salida;
 }
+
+// Lo que se le dice al modelo junto con los horarios cuando el cliente escribe
+// sin número visible y todavía no lo ha dado (ver contexto-agenda.ts, punto 2).
+const PEDIR_TELEFONO_CON_LOS_HORARIOS =
+  'No tenemos el número de celular de este cliente: escribe por WhatsApp sin número visible. En ' +
+  'este MISMO mensaje, junto con los horarios, pídele su número de celular para poder registrar la ' +
+  'visita (por ejemplo: «¿Cuál te sirve? Indícame también tu número de celular para registrarla»). ' +
+  'No llames agendar_cita ni solicitar_apertura_de_agenda hasta que te lo dé.';
 
 interface HerramientaUsada {
   nombre: string;
@@ -255,14 +275,131 @@ interface HerramientaUsada {
   salida: unknown;
 }
 
+/**
+ * Lo que las herramientas saben de la conversación. Todo es opcional: sin
+ * ello se comportan como antes (el banco de pruebas no tiene conversación
+ * guardada).
+ */
+export interface ContextoDeConversacion {
+  /** El teléfono de la conversación; puede ser un BSUID o una clave kommo-…. */
+  telefono?: string;
+  /** Turnos previos más el mensaje nuevo, como los recibe el modelo. */
+  historial?: BaseMessage[];
+  /** Para leer las herramientas que se usaron en turnos anteriores. */
+  conversacionId?: string;
+}
+
 export function crearToolsAgenteComercial(
   supabase: SupabaseClient,
   inmobiliariaId: string,
-  bitacora: HerramientaUsada[]
+  bitacora: HerramientaUsada[],
+  contexto: ContextoDeConversacion = {}
 ) {
   const registrar = (nombre: string, entrada: unknown, salida: unknown) => {
     bitacora.push({ nombre, entrada, salida });
     return typeof salida === 'string' ? salida : JSON.stringify(salida);
+  };
+
+  // Las herramientas de turnos ANTERIORES, de la más nueva a la más vieja. El
+  // historial que ve el modelo solo trae texto; lo que resolvió cada consulta
+  // quedó guardado en agente_comercial_mensajes. Se lee una vez por turno y
+  // solo si hace falta (un registro que salió ambiguo).
+  let usosPrevios: Promise<UsoDeHerramienta[]> | undefined;
+  const usosDeTurnosAnteriores = () =>
+    (usosPrevios ??= (async (): Promise<UsoDeHerramienta[]> => {
+      if (!contexto.conversacionId) return [];
+      try {
+        const { data, error } = await supabase
+          .from('agente_comercial_mensajes')
+          .select('herramientas_usadas')
+          .eq('conversacion_id', contexto.conversacionId)
+          .eq('rol', 'agente')
+          .not('herramientas_usadas', 'is', null)
+          .order('created_at', { ascending: false })
+          .limit(20);
+        if (error) return [];
+        return (data ?? []).flatMap((m) => {
+          const usos = (m as { herramientas_usadas?: unknown }).herramientas_usadas;
+          return Array.isArray(usos) ? ([...usos].reverse() as UsoDeHerramienta[]) : [];
+        });
+      } catch {
+        return [];
+      }
+    })());
+
+  // El teléfono con el que se registra. Si el modelo no mandó uno de verdad
+  // se usa el de la conversación y, si tampoco lo es (cliente con «@»), el
+  // último celular que el cliente escribió en el chat.
+  const telefonoParaRegistrar = (dado: string): string | null => {
+    if (telefonoReal(dado)) return dado.trim();
+    if (contexto.telefono && telefonoReal(contexto.telefono)) return contexto.telefono.trim();
+    return celularDichoEnElChat(contexto.historial);
+  };
+
+  const faltaElTelefonoDelCliente = (): boolean =>
+    contexto.telefono !== undefined &&
+    !telefonoReal(contexto.telefono) &&
+    !celularDichoEnElChat(contexto.historial);
+
+  // Un registro que la RPC rechazó por ambiguo («Encontré varios inmuebles…»)
+  // se reintenta con lo que la conversación ya resolvió: el apto o la unidad
+  // de la última consulta de horarios (ver contexto-agenda.ts, punto 1). Si ni
+  // así se puede saber cuál es, el error vuelve con las opciones concretas
+  // para que el modelo pregunte por ellas en vez de escalar.
+  type Llamar = (texto: string, alcance?: string, tipo?: string) => Promise<Record<string, unknown>>;
+  const conInmuebleDeLaConversacion = async (
+    args: { texto: string; tipo_transaccion?: string },
+    salida: Record<string, unknown>,
+    llamar: Llamar
+  ): Promise<Record<string, unknown>> => {
+    if (!esErrorDeAmbiguedad(salida)) return salida;
+    try {
+      const { data } = await supabase.rpc('resolver_inmuebles_por_texto', {
+        p_texto: limpiarTextoInmueble(args.texto).limpio || args.texto,
+        p_tipo_transaccion: args.tipo_transaccion ?? undefined,
+      });
+      type Fila = Candidato & { titulo?: string; precio?: number; habitaciones?: number; banos?: number };
+      const candidatos = (Array.isArray(data) ? data : []) as Fila[];
+      if (candidatos.length === 0) return salida;
+
+      const { data: fichas } = await supabase
+        .from('inmuebles')
+        .select('id,arrendasoft_id')
+        .eq('inmobiliaria_id', inmobiliariaId)
+        .in('id', candidatos.map((c) => c.id));
+      const codigoDe = new Map(
+        ((fichas ?? []) as { id: string; arrendasoft_id: number | null }[]).map((f) => [f.id, f.arrendasoft_id])
+      );
+
+      const usos = [...bitacora].reverse().concat(await usosDeTurnosAnteriores());
+      const reintento = elegirReintento(args, candidatos, usos);
+      if (reintento) {
+        // El código del ERP no admite confusión: el resolver lo compara exacto.
+        const codigo = reintento.inmueble_id ? codigoDe.get(reintento.inmueble_id) : null;
+        const segunda = codigo
+          ? await llamar(String(codigo), 'inmueble', undefined)
+          : await llamar(reintento.texto, reintento.alcance, reintento.tipo_transaccion);
+        const sigueSinResolver =
+          esErrorDeAmbiguedad(segunda) || (segunda.success === false && /No encontr/i.test(String(segunda.error ?? '')));
+        if (!sigueSinResolver) return { ...segunda, inmueble_resuelto_por: reintento.motivo };
+      }
+
+      return {
+        ...salida,
+        opciones: candidatos.slice(0, 6).map((c) => ({
+          codigo: codigoDe.get(c.id) ?? null,
+          unidad: c.unidad,
+          titulo: c.titulo,
+          tipo_transaccion: c.tipo_transaccion,
+          precio: c.precio,
+          habitaciones: c.habitaciones,
+          banos: c.banos,
+        })),
+      };
+    } catch (e) {
+      console.warn('[AgenteComercial] No se pudo reintentar el registro ambiguo:', e);
+      return salida;
+    }
   };
 
   // Arma la consulta de inventario. `omitirTipo` sirve para el reintento que
@@ -430,14 +567,22 @@ export function crearToolsAgenteComercial(
           ? [...vigentes, ...filas.filter((f) => !f?.hora_inicio)]
           : filas
       ).map(conDiaSemana);
+      // Solo cuando hay horarios que ofrecer: sin ellos el modelo todavía tiene
+      // que preguntar día y hora, y ahí el prompt ya le hace pedir los datos.
+      const pedirTelefono = vigentes.length > 0 && faltaElTelefonoDelCliente();
       return registrar(
         'verificar_horarios_disponibles',
         args,
-        descartados > 0
+        descartados > 0 || pedirTelefono
           ? {
               horarios: salida,
-              descartados_por_hora: descartados,
-              nota: `Se ocultaron ${descartados} bloque(s) que ya pasaron o no cumplen la anticipación mínima (${REGLA_ANTICIPACION}). Ofrece SOLO los que ves acá.`,
+              ...(descartados > 0
+                ? {
+                    descartados_por_hora: descartados,
+                    nota: `Se ocultaron ${descartados} bloque(s) que ya pasaron o no cumplen la anticipación mínima (${REGLA_ANTICIPACION}). Ofrece SOLO los que ves acá.`,
+                  }
+                : {}),
+              ...(pedirTelefono ? { telefono_del_cliente: PEDIR_TELEFONO_CON_LOS_HORARIOS } : {}),
             }
           : salida
       );
@@ -506,13 +651,17 @@ export function crearToolsAgenteComercial(
         });
       }
 
-      if (!telefonoReal(args.cliente_telefono)) {
+      const telefono = telefonoParaRegistrar(args.cliente_telefono);
+      if (!telefono) {
         return registrar('agendar_cita', args, {
           success: false,
           telefono_invalido: true,
           error: sinTelefonoReal(args.cliente_telefono),
         });
       }
+      // De aquí en adelante la entrada lleva el teléfono que de verdad se usó:
+      // es lo que leen el aviso al asesor y el candado de «quedó registrada».
+      args = { ...args, cliente_telefono: telefono };
 
       // Candado de idempotencia. Un mismo mensaje del cliente puede llegar dos
       // veces (visto 12/ago: "Panphillip Prada / 3147255335" entró a las
@@ -550,21 +699,31 @@ export function crearToolsAgenteComercial(
         });
       }
 
-      const { data, error } = await supabase.rpc('agendar_cita_por_texto', {
-        p_texto: limpiarTextoInmueble(args.texto).limpio || args.texto,
-        p_fecha: args.fecha,
-        p_hora_inicio: args.hora_inicio,
-        p_hora_fin: args.hora_fin,
-        p_cliente_nombre: args.cliente_nombre,
-        p_cliente_telefono: args.cliente_telefono,
-        p_cliente_email: args.cliente_email ?? undefined,
-        p_notas: args.notas ?? undefined,
-        p_alcance: args.alcance ?? undefined,
-        p_tipo_transaccion: args.tipo_transaccion ?? undefined,
-      });
-      const salida = error
-        ? { success: false, error: error.message }
-        : conPistaDeReintento(conDiaSemana((data ?? {}) as Record<string, unknown>), args.texto);
+      const llamar: Llamar = async (texto, alcance, tipo) => {
+        const { data, error } = await supabase.rpc('agendar_cita_por_texto', {
+          p_texto: limpiarTextoInmueble(texto).limpio || texto,
+          p_fecha: args.fecha,
+          p_hora_inicio: args.hora_inicio,
+          p_hora_fin: args.hora_fin,
+          p_cliente_nombre: args.cliente_nombre,
+          p_cliente_telefono: args.cliente_telefono,
+          p_cliente_email: args.cliente_email ?? undefined,
+          p_notas: args.notas ?? undefined,
+          p_alcance: alcance ?? undefined,
+          p_tipo_transaccion: tipo ?? undefined,
+        });
+        return error
+          ? { success: false, error: error.message }
+          : conDiaSemana((data ?? {}) as Record<string, unknown>);
+      };
+      const salida = conPistaDeReintento(
+        await conInmuebleDeLaConversacion(
+          args,
+          await llamar(args.texto, args.alcance, args.tipo_transaccion),
+          llamar
+        ),
+        args.texto
+      );
       if (salida?.success !== true) return registrar('agendar_cita', args, salida);
       return registrar('agendar_cita', args, {
         ...salida,
@@ -615,29 +774,41 @@ export function crearToolsAgenteComercial(
         });
       }
 
-      if (!telefonoReal(args.cliente_telefono)) {
+      const telefono = telefonoParaRegistrar(args.cliente_telefono);
+      if (!telefono) {
         return registrar('solicitar_apertura_de_agenda', args, {
           success: false,
           telefono_invalido: true,
           error: sinTelefonoReal(args.cliente_telefono),
         });
       }
+      args = { ...args, cliente_telefono: telefono };
 
-      const { data, error } = await supabase.rpc('solicitar_apertura_agenda', {
-        p_texto: limpiarTextoInmueble(args.texto).limpio || args.texto,
-        p_fecha: args.fecha,
-        p_hora_inicio: args.hora_inicio,
-        p_hora_fin: args.hora_fin,
-        p_cliente_nombre: args.cliente_nombre,
-        p_cliente_telefono: args.cliente_telefono,
-        p_cliente_email: args.cliente_email ?? undefined,
-        p_notas: args.notas ?? undefined,
-        p_alcance: args.alcance ?? undefined,
-        p_tipo_transaccion: args.tipo_transaccion ?? undefined,
-      });
-      const salida = error
-        ? { success: false, error: error.message }
-        : conPistaDeReintento(conDiaSemana((data ?? {}) as Record<string, unknown>), args.texto);
+      const llamar: Llamar = async (texto, alcance, tipo) => {
+        const { data, error } = await supabase.rpc('solicitar_apertura_agenda', {
+          p_texto: limpiarTextoInmueble(texto).limpio || texto,
+          p_fecha: args.fecha,
+          p_hora_inicio: args.hora_inicio,
+          p_hora_fin: args.hora_fin,
+          p_cliente_nombre: args.cliente_nombre,
+          p_cliente_telefono: args.cliente_telefono,
+          p_cliente_email: args.cliente_email ?? undefined,
+          p_notas: args.notas ?? undefined,
+          p_alcance: alcance ?? undefined,
+          p_tipo_transaccion: tipo ?? undefined,
+        });
+        return error
+          ? { success: false, error: error.message }
+          : conDiaSemana((data ?? {}) as Record<string, unknown>);
+      };
+      const salida = conPistaDeReintento(
+        await conInmuebleDeLaConversacion(
+          args,
+          await llamar(args.texto, args.alcance, args.tipo_transaccion),
+          llamar
+        ),
+        args.texto
+      );
       return registrar('solicitar_apertura_de_agenda', args, salida);
     },
     {

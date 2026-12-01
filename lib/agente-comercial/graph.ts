@@ -377,11 +377,18 @@ export async function correrAgenteComercial(params: {
   promptSistema: string;
   historial: BaseMessage[]; // turnos previos + el mensaje nuevo del usuario al final (sin system)
   telefono: string;
+  // Opcional: con él, las herramientas leen lo que se consultó en turnos
+  // anteriores (ver contexto-agenda.ts). El banco de pruebas no lo tiene.
+  conversacionId?: string;
 }): Promise<ResultadoAgenteComercial> {
-  const { supabase, inmobiliariaId, promptSistema, historial, telefono } = params;
+  const { supabase, inmobiliariaId, promptSistema, historial, telefono, conversacionId } = params;
 
   const bitacora: HerramientaUsada[] = [];
-  const tools = crearToolsAgenteComercial(supabase, inmobiliariaId, bitacora);
+  const tools = crearToolsAgenteComercial(supabase, inmobiliariaId, bitacora, {
+    telefono,
+    historial,
+    conversacionId,
+  });
 
   // Reintentos: en julio la cuenta tenía 30.000 tokens POR MINUTO en gpt-4.1 y
   // un turno con 2 herramientas se comía el minuto (429 "Rate limit reached").

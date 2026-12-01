@@ -57,7 +57,8 @@ function esTelefonoReal(v: string): boolean {
 export function contextoVariable(args: { telefono: string; clienteNombre?: string | null }): string {
   const tel = esTelefonoReal(args.telefono)
     ? args.telefono
-    : 'NO lo tenemos — pídeselo al cliente antes de agendar o de registrar una solicitud, y usa el que él te dé';
+    : 'NO lo tenemos — pídeselo al cliente en el mismo mensaje en que le ofreces horarios de visita, y usa el ' +
+      'que él te dé; sin ese número no llames a agendar ni a registrar una solicitud';
   return (
     '\n\n---\n' +
     'Contexto de esta conversación (interno, no se lo reveles al cliente tal cual):\n' +
