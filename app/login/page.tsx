@@ -5,6 +5,28 @@ import { useRouter } from 'next/navigation';
 import { login } from '@/app/actions/auth';
 import { Home, Mail, Lock, ArrowRight, Loader2 } from 'lucide-react';
 
+/**
+ * A dónde ir después de entrar: al destino que traía la persona (`next`, que
+ * pone middleware.ts al desviar a alguien sin sesión) o, si no hay, al que
+ * diga la acción.
+ *
+ * Solo destinos de ESTE sitio. Con `startsWith('/')` bastaría «//otro.com»
+ * para que el login mandara a otro dominio después de entrar (redirección
+ * abierta): se resuelve contra el origen propio y se compara.
+ */
+function destinoTrasEntrar(porDefecto: string): string {
+  const pedido = new URLSearchParams(window.location.search).get('next');
+  if (!pedido) return porDefecto;
+  try {
+    const url = new URL(pedido, window.location.origin);
+    if (url.origin !== window.location.origin) return porDefecto;
+    if (url.pathname.startsWith('/login')) return porDefecto;
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return porDefecto;
+  }
+}
+
 export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
@@ -18,7 +40,7 @@ export default function LoginPage() {
     startTransition(async () => {
       const result = await login(null, formData);
       if (result.success && result.redirect) {
-        router.push(result.redirect);
+        router.push(destinoTrasEntrar(result.redirect));
         router.refresh();
       } else {
         setError(result.error || 'Ocurrió un error inesperado.');

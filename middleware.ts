@@ -41,8 +41,10 @@ export async function middleware(request: NextRequest) {
 
   if (isDashboard && !user) {
     const url = new URL('/login', request.url);
-    // Conservar la URL original para redirigir después de loguearse
-    url.searchParams.set('next', pathname);
+    // Conservar la URL original, con sus parámetros, para volver a ella
+    // después de entrar. Sin `search`, «/inmuebles?action=captar» (el enlace
+    // «Subir inmueble» del CRM móvil) se quedaba en «/inmuebles».
+    url.searchParams.set('next', pathname + request.nextUrl.search);
     return NextResponse.redirect(url);
   }
 
