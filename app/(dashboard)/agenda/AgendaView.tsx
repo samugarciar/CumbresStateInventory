@@ -652,6 +652,9 @@ export default function AgendaView({
           onClose={cerrarModal}
           asesores={asesores}
           inmuebles={inmuebles}
+          inmuebleDeLaFranja={
+            editData ? franjasIniciales.find(f => f.id === editData.id)?.inmuebles ?? null : null
+          }
           citasFranja={editData ? citasPorFranja[editData.id] || [] : []}
           editData={editData}
           defaultFecha={defaultFecha}

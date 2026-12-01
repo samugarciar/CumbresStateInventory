@@ -352,6 +352,7 @@ export async function POST(request: Request) {
       promptSistema: promptCompleto,
       historial,
       telefono,
+      conversacionId,
     });
   } catch (error) {
     console.error('[AgenteComercial] Error corriendo el agente:', error);

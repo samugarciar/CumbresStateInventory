@@ -83,14 +83,18 @@ export default async function AgendaPage({
     asesores = data || [];
   }
 
-  // Para admin: obtener inmuebles disponibles para el selector del formulario
+  // Para admin: los inmuebles del selector del formulario. Solo los que se
+  // están mostrando (estado 'disponible'). Antes salían también los
+  // arrendados, y con dos títulos iguales era fácil abrirle la agenda al que
+  // no era: la semana del 30 nov 2026 las franjas de Andalucía quedaron en el
+  // apto 401, ya arrendado, y el 301 —el del anuncio— se quedó sin horarios.
   let inmuebles: PropsAgenda['inmuebles'] = [];
   if (isAdmin) {
     const { data } = await supabase
       .from('inmuebles')
       .select('id, titulo, direccion, unidad')
       .eq('inmobiliaria_id', profile.inmobiliaria_id)
-      .neq('estado', 'inactivo')
+      .eq('estado', 'disponible')
       .order('titulo');
     inmuebles = data || [];
   }

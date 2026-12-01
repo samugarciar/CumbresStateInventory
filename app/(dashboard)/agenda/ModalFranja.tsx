@@ -33,7 +33,14 @@ interface ModalFranjaProps {
   isOpen: boolean;
   onClose: () => void;
   asesores: Asesor[];
+  /** Solo los disponibles: los que se pueden elegir para una franja. */
   inmuebles: Inmueble[];
+  /**
+   * Al editar: el inmueble que ya tiene la franja. Puede haberse arrendado
+   * después de crearla y no venir en `inmuebles`; se agrega a la lista,
+   * marcado, para que la franja se pueda seguir viendo y editando.
+   */
+  inmuebleDeLaFranja?: Inmueble | null;
   citasFranja?: Cita[];
   // Datos prellenados (edición o nuevo)
   editData?: {
@@ -80,10 +87,18 @@ function ubicacionKey(i: Inmueble): string {
 }
 
 export default function ModalFranja({
-  isOpen, onClose, asesores, inmuebles, citasFranja = [],
+  isOpen, onClose, asesores, inmuebles: disponibles, inmuebleDeLaFranja, citasFranja = [],
   editData, defaultFecha, defaultHora, defaultAsesorId
 }: ModalFranjaProps) {
   const isEditing = !!editData;
+
+  // La franja que se edita puede estar en un inmueble que ya no se muestra.
+  const yaNoDisponibleId =
+    inmuebleDeLaFranja && !disponibles.some(i => i.id === inmuebleDeLaFranja.id)
+      ? inmuebleDeLaFranja.id
+      : null;
+  const inmuebles =
+    yaNoDisponibleId && inmuebleDeLaFranja ? [inmuebleDeLaFranja, ...disponibles] : disponibles;
 
   const [inmuebleId, setInmuebleId] = useState(editData?.inmueble_id || '');
   const [asesorId, setAsesorId] = useState(editData?.asesor_id || defaultAsesorId || '');
@@ -108,10 +123,11 @@ export default function ModalFranja({
 
   if (!isOpen) return null;
 
-  // Inmuebles que comparten ubicación con el seleccionado: la franja los cubre a todos
+  // Inmuebles DISPONIBLES que comparten ubicación con el seleccionado: la
+  // franja los cubre a todos (el seleccionado cuenta solo si sigue disponible).
   const inmuebleSeleccionado = inmuebles.find(i => i.id === inmuebleId);
   const inmueblesCubiertos = inmuebleSeleccionado
-    ? inmuebles.filter(i => ubicacionKey(i) === ubicacionKey(inmuebleSeleccionado)).length
+    ? disponibles.filter(i => ubicacionKey(i) === ubicacionKey(inmuebleSeleccionado)).length
     : 0;
 
   // Datos para el resumen de info de la franja (modo edición)
@@ -274,9 +290,18 @@ export default function ModalFranja({
                 {inmueblesFiltrados.map(i => (
                   <option key={i.id} value={i.id}>
                     {i.titulo} — {i.direccion}
+                    {i.id === yaNoDisponibleId ? ' (ya no disponible)' : ''}
                   </option>
                 ))}
               </select>
+              {inmuebleId && inmuebleId === yaNoDisponibleId && (
+                <div style={styles.coberturaHint} role="note">
+                  <Building2 size={13} style={{ flexShrink: 0 }} />
+                  {inmueblesCubiertos > 0
+                    ? 'Este inmueble ya no está disponible. La franja sigue sirviendo a los disponibles de la misma ubicación.'
+                    : 'Este inmueble ya no está disponible: el bot no ofrece este horario. Cámbiala a uno disponible.'}
+                </div>
+              )}
               {inmueblesCubiertos > 1 && (
                 <div style={styles.coberturaHint}>
                   <Users size={13} style={{ flexShrink: 0 }} />
