@@ -19,34 +19,7 @@ async function requireAdmin() {
   return user;
 }
 
-/** Administradores y asesores. Cualquier otro rol (el revisor de Meta) queda fuera. */
-async function requireEquipo() {
-  const user = await getCurrentUser();
-  if (!user?.profile || !['admin', 'asesor'].includes(user.profile.rol)) return null;
-  return user;
-}
-
-type UsuarioEquipo = NonNullable<Awaited<ReturnType<typeof requireEquipo>>>;
-
-/**
- * Desde el 1 dic 2026 los asesores también captan (pedido de Samuel: lo hacen
- * desde la vista móvil del CRM). Las acciones escriben con la service role, así
- * que la RLS no las frena: el alcance se pone aquí.
- *
- *   · admin:  cualquier prospecto de su inmobiliaria.
- *   · asesor: la bolsa común ('por_aprobar', todavía sin dueño) y los suyos.
- *             Aprobar un contacto lo deja a su nombre (asesor_id).
- *
- * Es la misma regla que la RLS de lectura (migración
- * 2026-12-01_captaciones_para_asesores.sql): lo que un asesor no ve, tampoco
- * lo puede tocar llamando a la acción a mano.
- *
- * Importar por lote y la cola de revisión siguen siendo solo de administración.
- */
-function alcance<Q extends { or(filtro: string): Q }>(consulta: Q, user: UsuarioEquipo): Q {
-  if (user.profile.rol === 'admin') return consulta;
-  return consulta.or(`estado.eq.por_aprobar,asesor_id.eq.${user.profile.id}`);
-}
+// Captaciones es un módulo de administración: todas las acciones exigen admin.
 
 // Fecha en Bogotá (el servidor de Vercel corre en UTC). Colombia es UTC-5 fijo.
 function hoyBogota(): string {
@@ -70,8 +43,8 @@ export async function agregarProspecto(datos: {
   contacto_telefono?: string;
   contacto_nombre?: string;
 }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden captar prospectos.' };
 
   const url = datos.url?.trim();
   const texto = datos.texto?.trim();
@@ -133,8 +106,8 @@ export async function agregarProspecto(datos: {
  * El ENVÍO lo hace el humano (la UI abre WhatsApp con el mensaje listo).
  */
 export async function aprobarContacto(datos: { prospecto_id: string; mensaje_final: string }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden aprobar contactos.' };
 
   const mensaje = datos.mensaje_final?.trim();
   if (!mensaje) return { success: false as const, error: 'El mensaje no puede quedar vacío.' };
@@ -250,8 +223,8 @@ export async function importarAnuncios(anuncios: AnuncioEntrante[]) {
  * whatsapp y queda listo para contactar desde la bandeja.
  */
 export async function guardarTelefono(datos: { prospecto_id: string; telefono: string }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden editar prospectos.' };
 
   const digitos = (datos.telefono || '').replace(/\D/g, '');
   if (digitos.length < 7) {
@@ -259,14 +232,11 @@ export async function guardarTelefono(datos: { prospecto_id: string; telefono: s
   }
 
   const supabase = createAdminClient();
-  const { error } = await alcance(
-    supabase
-      .from('captacion_prospectos')
-      .update({ contacto_telefono: digitos, canal: 'whatsapp', updated_at: new Date().toISOString() })
-      .eq('id', datos.prospecto_id)
-      .eq('inmobiliaria_id', user.profile.inmobiliaria_id),
-    user
-  );
+  const { error } = await supabase
+    .from('captacion_prospectos')
+    .update({ contacto_telefono: digitos, canal: 'whatsapp', updated_at: new Date().toISOString() })
+    .eq('id', datos.prospecto_id)
+    .eq('inmobiliaria_id', user.profile.inmobiliaria_id);
 
   if (error) {
     console.error('[Captaciones] Error guardando el teléfono:', error.message);
@@ -284,23 +254,20 @@ export async function guardarTelefono(datos: { prospecto_id: string; telefono: s
  * mismo propietario no vuelve a entrar a la bandeja aunque republique.
  */
 export async function marcarNoContactar(datos: { prospecto_id: string; motivo?: string }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden hacer esto.' };
 
   const supabase = createAdminClient();
-  const { error } = await alcance(
-    supabase
-      .from('captacion_prospectos')
-      .update({
-        opt_out: true,
-        estado: 'descartado',
-        notas: datos.motivo?.trim() || 'El propietario pidió no ser contactado.',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', datos.prospecto_id)
-      .eq('inmobiliaria_id', user.profile.inmobiliaria_id),
-    user
-  );
+  const { error } = await supabase
+    .from('captacion_prospectos')
+    .update({
+      opt_out: true,
+      estado: 'descartado',
+      notas: datos.motivo?.trim() || 'El propietario pidió no ser contactado.',
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', datos.prospecto_id)
+    .eq('inmobiliaria_id', user.profile.inmobiliaria_id);
 
   if (error) {
     console.error('[Captaciones] Error marcando opt-out:', error.message);
@@ -312,22 +279,19 @@ export async function marcarNoContactar(datos: { prospecto_id: string; motivo?: 
 
 /** Descarta un prospecto (no se contacta). */
 export async function rechazarProspecto(datos: { prospecto_id: string; motivo?: string }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden descartar prospectos.' };
 
   const supabase = createAdminClient();
-  const { error } = await alcance(
-    supabase
-      .from('captacion_prospectos')
-      .update({
-        estado: 'descartado',
-        notas: datos.motivo?.trim() || null,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', datos.prospecto_id)
-      .eq('inmobiliaria_id', user.profile.inmobiliaria_id),
-    user
-  );
+  const { error } = await supabase
+    .from('captacion_prospectos')
+    .update({
+      estado: 'descartado',
+      notas: datos.motivo?.trim() || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', datos.prospecto_id)
+    .eq('inmobiliaria_id', user.profile.inmobiliaria_id);
 
   if (error) {
     console.error('[Captaciones] Error descartando:', error.message);
@@ -339,18 +303,15 @@ export async function rechazarProspecto(datos: { prospecto_id: string; motivo?: 
 
 /** Mueve un prospecto por el pipeline (en conversación, cita, captado...). */
 export async function cambiarEstadoProspecto(datos: { prospecto_id: string; estado: EstadoProspecto }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden mover prospectos.' };
 
   const supabase = createAdminClient();
-  const { error } = await alcance(
-    supabase
-      .from('captacion_prospectos')
-      .update({ estado: datos.estado, updated_at: new Date().toISOString() })
-      .eq('id', datos.prospecto_id)
-      .eq('inmobiliaria_id', user.profile.inmobiliaria_id),
-    user
-  );
+  const { error } = await supabase
+    .from('captacion_prospectos')
+    .update({ estado: datos.estado, updated_at: new Date().toISOString() })
+    .eq('id', datos.prospecto_id)
+    .eq('inmobiliaria_id', user.profile.inmobiliaria_id);
 
   if (error) {
     console.error('[Captaciones] Error cambiando estado:', error.message);
@@ -362,8 +323,8 @@ export async function cambiarEstadoProspecto(datos: { prospecto_id: string; esta
 
 /** Registra un seguimiento hecho y reprograma el siguiente. */
 export async function registrarSeguimiento(datos: { prospecto_id: string; dias?: number }) {
-  const user = await requireEquipo();
-  if (!user) return { success: false as const, error: 'No tienes permiso para gestionar captaciones.' };
+  const user = await requireAdmin();
+  if (!user) return { success: false as const, error: 'Solo los administradores pueden registrar seguimientos.' };
 
   const supabase = createAdminClient();
   const { data: actual } = await supabase
@@ -373,18 +334,15 @@ export async function registrarSeguimiento(datos: { prospecto_id: string; dias?:
     .eq('inmobiliaria_id', user.profile.inmobiliaria_id)
     .maybeSingle();
 
-  const { error } = await alcance(
-    supabase
-      .from('captacion_prospectos')
-      .update({
-        n_seguimientos: (actual?.n_seguimientos ?? 0) + 1,
-        proximo_seguimiento: fechaBogotaMasDias(datos.dias ?? DIAS_PRIMER_SEGUIMIENTO),
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', datos.prospecto_id)
-      .eq('inmobiliaria_id', user.profile.inmobiliaria_id),
-    user
-  );
+  const { error } = await supabase
+    .from('captacion_prospectos')
+    .update({
+      n_seguimientos: (actual?.n_seguimientos ?? 0) + 1,
+      proximo_seguimiento: fechaBogotaMasDias(datos.dias ?? DIAS_PRIMER_SEGUIMIENTO),
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', datos.prospecto_id)
+    .eq('inmobiliaria_id', user.profile.inmobiliaria_id);
 
   if (error) {
     console.error('[Captaciones] Error registrando seguimiento:', error.message);
