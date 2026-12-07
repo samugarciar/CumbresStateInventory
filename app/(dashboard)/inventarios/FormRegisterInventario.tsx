@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { registrarInventario } from '@/app/actions/inventarios';
+import SelectorInmueble, { type InmuebleElegible } from './SelectorInmueble';
 import { 
   Building2, 
   ClipboardList, 
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 
 interface FormRegisterInventarioProps {
-  inmuebles: Array<{ id: string; titulo: string; direccion: string; arrendasoft_id?: number | null; estado?: string }>;
+  inmuebles: InmuebleElegible[];
   defaultInmuebleId: string;
 }
 
@@ -41,25 +42,6 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
   
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
-
-  const [filterEstado, setFilterEstado] = useState<'disponible' | 'arrendado'>('disponible');
-  const [searchTerm, setSearchTerm] = useState('');
-
-  const filteredInmuebles = inmuebles.filter(inm => {
-    // Si viene el estado, aplicamos el filtro por los botones de radio
-    if (inm.estado && inm.estado !== filterEstado) return false;
-    
-    // Filtro por texto
-    if (searchTerm) {
-      const search = searchTerm.toLowerCase();
-      const codeStr = (inm.arrendasoft_id || '').toString();
-      const title = (inm.titulo || '').toLowerCase();
-      const addr = (inm.direccion || '').toLowerCase();
-      
-      return title.includes(search) || addr.includes(search) || codeStr.includes(search);
-    }
-    return true;
-  });
 
   // Estados jerárquicos del inventario
   const [datosGenerales, setDatosGenerales] = useState({
@@ -356,47 +338,7 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
           <section className="glass-card form-section-card">
             <h3 style={styles.sectionTitle}>1. Selección de Inmueble</h3>
             
-            <div style={{ display: 'flex', gap: '15px', marginBottom: '15px', alignItems: 'center' }}>
-              <label style={{ fontWeight: 600, fontSize: '0.9rem' }}>Mostrar:</label>
-              <div style={{ display: 'flex', gap: '10px' }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.9rem', cursor: 'pointer' }}>
-                  <input type="radio" name="estado_filter" value="disponible" checked={filterEstado === 'disponible'} onChange={() => setFilterEstado('disponible')} />
-                  Disponibles
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.9rem', cursor: 'pointer' }}>
-                  <input type="radio" name="estado_filter" value="arrendado" checked={filterEstado === 'arrendado'} onChange={() => setFilterEstado('arrendado')} />
-                  Arrendados
-                </label>
-              </div>
-            </div>
-
-            <div className="form-group" style={{ marginBottom: '15px' }}>
-              <input 
-                type="text" 
-                placeholder="Buscar por código Arrendasoft, título o dirección..." 
-                className="form-input"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                style={{ width: '100%', padding: '8px 12px', border: '1px solid var(--border-color)', borderRadius: '6px', fontSize: '0.95rem' }}
-              />
-            </div>
-
-            <div className="form-group">
-              <label className="form-label">Inmueble Relacionado *</label>
-              <select 
-                value={inmuebleId} 
-                onChange={(e) => setInmuebleId(e.target.value)} 
-                className="form-select"
-                style={{ width: '100%' }}
-              >
-                <option value="">Selecciona el inmueble a inspeccionar...</option>
-                {filteredInmuebles.map(inm => (
-                  <option key={inm.id} value={inm.id}>
-                    {inm.arrendasoft_id ? `[${inm.arrendasoft_id}] ` : ''}{inm.titulo} - ({inm.direccion})
-                  </option>
-                ))}
-              </select>
-            </div>
+            <SelectorInmueble inmuebles={inmuebles} valor={inmuebleId} onCambio={setInmuebleId} />
           </section>
 
           <section className="glass-card form-section-card">

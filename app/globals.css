@@ -924,3 +924,10 @@ a:focus-visible {
   color: var(--text-muted) !important;
   cursor: not-allowed !important;
 }
+
+/* Selector de inmueble del inventario: el radio va oculto dentro de la
+   tarjeta, así que el foco del teclado se dibuja en la tarjeta. */
+.selector-inmueble-tarjeta:has(input:focus-visible) {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}

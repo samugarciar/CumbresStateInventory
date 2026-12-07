@@ -43,7 +43,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
     // Obtener los inmuebles elegibles
     let queryInm = supabase
       .from('inmuebles')
-      .select('id, titulo, direccion, arrendasoft_id, estado')
+      .select('id, titulo, direccion, unidad, arrendasoft_id, estado, imagenes')
       .eq('inmobiliaria_id', profile.inmobiliaria_id)
       .neq('estado', 'inactivo');
 
@@ -51,7 +51,8 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
       queryInm = queryInm.or(`asesor_id_override.eq.${profile.id},and(asesor_id_override.is.null,asesor_id.eq.${profile.id})`);
     }
 
-    const { data: inmuebles } = await queryInm.order('titulo');
+    // Del código más reciente al más antiguo: es el orden del selector.
+    const { data: inmuebles } = await queryInm.order('arrendasoft_id', { ascending: false, nullsFirst: false });
 
     return (
       <div style={styles.container} className="animate-fade-in">
