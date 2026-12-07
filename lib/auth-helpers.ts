@@ -1,6 +1,15 @@
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 
-export async function getCurrentUser() {
+/**
+ * El usuario de la sesión y su perfil.
+ *
+ * Con `cache`, una sola consulta por petición: el layout del panel y la
+ * página lo piden los dos, y antes eran dos idas a Supabase Auth y dos a
+ * `usuarios` en cada pantalla. Fuera de un render (server actions) no hay
+ * caché y se comporta como antes.
+ */
+export const getCurrentUser = cache(async function getCurrentUser() {
   const supabase = await createClient();
   
   const { data: { user } } = await supabase.auth.getUser();
@@ -43,4 +52,4 @@ export async function getCurrentUser() {
     profile: profileData,
     inmobiliaria: inmobiliarias,
   };
-}
+});
