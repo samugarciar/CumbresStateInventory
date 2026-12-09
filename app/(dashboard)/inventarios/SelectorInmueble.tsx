@@ -10,7 +10,8 @@ export interface InmuebleElegible {
   unidad?: string | null;
   arrendasoft_id?: number | null;
   estado?: string;
-  imagenes?: unknown;
+  /** La primera foto, ya reparada en el servidor (ver page.tsx). */
+  foto?: string | null;
   /** Solo al recibir: el contrato activo de Nuby de este inmueble. */
   contrato?: ContratoDelInmueble | null;
 }
@@ -33,17 +34,14 @@ function fechaCorta(fecha: string | null): string {
   return m ? `${Number(m[3])} ${MESES[Number(m[2]) - 1]} ${m[1]}` : '';
 }
 
-/** Cuántas fotos se muestran por inmueble en la tira: suficientes para reconocerlo. */
-const FOTOS_POR_INMUEBLE = 6;
-
-/** Las URLs de las fotos, con el mismo criterio que InmuebleCard y PhotosGallery. */
-function fotosDe(imagenes: unknown): string[] {
-  if (!Array.isArray(imagenes)) return [];
-  return imagenes
-    .map((img: unknown) => (typeof img === 'string' ? img : (img as { imagen?: string } | null)?.imagen))
-    .filter((f): f is string => Boolean(f))
-    .slice(0, FOTOS_POR_INMUEBLE);
-}
+/**
+ * Cuántas tarjetas se pintan de una vez. Al recibir son cientos de contratos
+ * (378 el 9 dic 2026) y cada foto del ERP llega a 810×1080 sin miniatura:
+ * pintarlas todas, con una tira de seis por tarjeta, agotaba la memoria de
+ * Safari en el iPhone y la página se caía en bucle. El resto se alcanza con
+ * el buscador o con «Mostrar más».
+ */
+const POR_TANDA = 20;
 
 /**
  * «AV 31 #67-221 APTO 1509 · Mi Mundo»: la dirección del ERP (que ya trae
@@ -58,44 +56,37 @@ export function descripcionInmueble(inm: Pick<InmuebleElegible, 'direccion' | 'u
   return direccion ? `${direccion} · ${unidad}` : unidad;
 }
 
-// Las fotos son de apoyo: la tarjeta ya dice código y dirección, así que van
+// La foto es de apoyo: la tarjeta ya dice código y dirección, así que va
 // con alt vacío para que el lector de pantalla no repita la dirección.
-function Fotos({ fotos }: { fotos: string[] }) {
-  const [rotas, setRotas] = useState<Set<number>>(new Set());
-  const visibles = fotos.map((url, i) => ({ url, i })).filter(({ i }) => !rotas.has(i));
+function Foto({ url }: { url: string | null | undefined }) {
+  const [rota, setRota] = useState(false);
 
-  if (visibles.length === 0) {
+  if (!url || rota) {
     return (
-      <div style={styles.sinFotos}>
+      <div style={styles.sinFoto}>
         <ImageOff size={20} color="var(--text-muted)" aria-hidden="true" />
-        <span>Sin fotos</span>
       </div>
     );
   }
 
   return (
-    <div style={styles.tira}>
-      {visibles.map(({ url, i }) => (
-        // eslint-disable-next-line @next/next/no-img-element -- fotos del ERP, dominio externo
-        <img
-          key={url}
-          src={url}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          draggable={false}
-          style={styles.foto}
-          onError={() => setRotas((prev) => new Set(prev).add(i))}
-        />
-      ))}
-    </div>
+    // eslint-disable-next-line @next/next/no-img-element -- foto del ERP, dominio externo
+    <img
+      src={url}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      style={styles.foto}
+      onError={() => setRota(true)}
+    />
   );
 }
 
 /**
  * La elección del inmueble a inventariar: una lista que se recorre con el
- * dedo, del código más reciente al más viejo, con una tira de fotos por
- * inmueble para reconocerlo de un vistazo. Solo disponibles; el que llegue
+ * dedo, del código más reciente al más viejo, con la foto de portada de
+ * cada inmueble para reconocerlo de un vistazo. Solo disponibles; el que llegue
  * ya elegido por enlace (?inmuebleId=) se muestra aunque no lo esté.
  *
  * Pedido de Samuel (7 dic 2026): reemplaza el desplegable con
@@ -118,6 +109,7 @@ export default function SelectorInmueble({
 }) {
   const recibir = tipo === 'recibir';
   const [busqueda, setBusqueda] = useState('');
+  const [mostrando, setMostrando] = useState(POR_TANDA);
 
   const ordenados = useMemo(
     () =>
@@ -150,7 +142,10 @@ export default function SelectorInmueble({
           placeholder={recibir ? 'Buscar por contrato, código, dirección o inquilino' : 'Buscar por código, dirección o unidad'}
           className="form-input"
           value={busqueda}
-          onChange={(e) => setBusqueda(e.target.value)}
+          onChange={(e) => {
+            setBusqueda(e.target.value);
+            setMostrando(POR_TANDA);
+          }}
           style={styles.campoBusqueda}
         />
       </div>
@@ -172,7 +167,7 @@ export default function SelectorInmueble({
               : busqueda ? 'Ningún inmueble disponible coincide con la búsqueda.' : 'No hay inmuebles disponibles.'}
           </p>
         )}
-        {visibles.map((inm) => {
+        {visibles.slice(0, mostrando).map((inm) => {
           const activo = inm.id === valor;
           const descripcion = descripcionInmueble(inm);
           return (
@@ -185,21 +180,23 @@ export default function SelectorInmueble({
                 onChange={() => onCambio(inm.id)}
                 style={styles.radioOculto}
               />
-              <Fotos fotos={fotosDe(inm.imagenes)} />
-              <span style={styles.texto}>
-                <span style={styles.codigo}>[{inm.arrendasoft_id ?? 's/c'}]</span>{' '}
-                <span>{descripcion}</span>
-                {!recibir && inm.estado && inm.estado !== 'disponible' && (
-                  <span style={styles.estado}> · {inm.estado}</span>
+              <Foto url={inm.foto} />
+              <span style={styles.columna}>
+                <span style={styles.texto}>
+                  <span style={styles.codigo}>[{inm.arrendasoft_id ?? 's/c'}]</span>{' '}
+                  <span>{descripcion}</span>
+                  {!recibir && inm.estado && inm.estado !== 'disponible' && (
+                    <span style={styles.estado}> · {inm.estado}</span>
+                  )}
+                </span>
+                {recibir && inm.contrato && (
+                  <span style={styles.contrato}>
+                    {inm.contrato.numero ? `Contrato ${inm.contrato.numero} · ` : ''}
+                    {inm.contrato.inquilino ? `Inquilino: ${inm.contrato.inquilino}` : 'Inquilino sin nombre en Nuby'}
+                    {inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''}
+                  </span>
                 )}
               </span>
-              {recibir && inm.contrato && (
-                <span style={styles.contrato}>
-                  {inm.contrato.numero ? `Contrato ${inm.contrato.numero} · ` : ''}
-                  {inm.contrato.inquilino ? `Inquilino: ${inm.contrato.inquilino}` : 'Inquilino sin nombre en Nuby'}
-                  {inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''}
-                </span>
-              )}
               {activo && (
                 <span style={styles.marca} aria-hidden="true">
                   <Check size={14} strokeWidth={3} />
@@ -208,6 +205,11 @@ export default function SelectorInmueble({
             </label>
           );
         })}
+        {visibles.length > mostrando && (
+          <button type="button" className="btn btn-secondary" style={styles.masBtn} onClick={() => setMostrando((n) => n + POR_TANDA)}>
+            Mostrar {Math.min(POR_TANDA, visibles.length - mostrando)} más
+          </button>
+        )}
       </div>
       <p style={styles.cuenta}>
         {visibles.length}{' '}
@@ -256,8 +258,9 @@ const styles: Record<string, React.CSSProperties> = {
   tarjeta: {
     position: 'relative',
     display: 'flex',
-    flexDirection: 'column',
-    gap: '8px',
+    alignItems: 'center',
+    gap: '10px',
+    flexShrink: 0,
     padding: '10px',
     border: '1px solid var(--border-color)',
     borderRadius: '12px',
@@ -270,33 +273,25 @@ const styles: Record<string, React.CSSProperties> = {
     background: 'var(--bg-surface-elevated)',
   },
   radioOculto: { position: 'absolute', opacity: 0, width: '1px', height: '1px', margin: 0 },
-  tira: {
-    display: 'flex',
-    gap: '6px',
-    overflowX: 'auto',
-    scrollSnapType: 'x mandatory',
-    borderRadius: '8px',
-  },
   foto: {
     flex: '0 0 auto',
-    width: '140px',
-    height: '96px',
+    width: '88px',
+    height: '66px',
     objectFit: 'cover',
     borderRadius: '8px',
-    scrollSnapAlign: 'start',
     background: 'var(--bg-surface-elevated)',
   },
-  sinFotos: {
+  sinFoto: {
+    flex: '0 0 auto',
     display: 'flex',
     alignItems: 'center',
-    gap: '8px',
-    height: '48px',
-    padding: '0 10px',
+    justifyContent: 'center',
+    width: '88px',
+    height: '66px',
     borderRadius: '8px',
     background: 'var(--bg-surface-elevated)',
-    color: 'var(--text-muted)',
-    fontSize: '0.85rem',
   },
+  columna: { display: 'flex', flexDirection: 'column', gap: '4px', minWidth: 0, flex: 1 },
   texto: { fontSize: '0.95rem', lineHeight: 1.35, color: 'var(--text-primary)', paddingRight: '28px' },
   codigo: { fontWeight: 700, fontVariantNumeric: 'tabular-nums' },
   estado: { color: 'var(--text-muted)' },
@@ -314,6 +309,7 @@ const styles: Record<string, React.CSSProperties> = {
     background: 'var(--primary)',
     color: '#ffffff',
   },
+  masBtn: { flexShrink: 0, minHeight: '44px' },
   vacio: { margin: 0, padding: '14px', color: 'var(--text-muted)', fontSize: '0.9rem' },
   cuenta: { margin: 0, color: 'var(--text-muted)', fontSize: '0.8rem' },
 };

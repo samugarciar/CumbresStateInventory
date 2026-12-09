@@ -2,6 +2,7 @@ import { getCurrentUser } from '@/lib/auth-helpers';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { contratosActivos } from '@/lib/contratos-activos';
+import { fotosDeInmueble } from '@/lib/fotos';
 import type { InmuebleElegible } from './SelectorInmueble';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
@@ -25,6 +26,16 @@ interface InventariosPageProps {
     inmuebleId?: string;
     tipo?: string;
   }>;
+}
+
+/**
+ * Solo la primera foto del inmueble, ya reparada (ver lib/fotos.ts). Al
+ * recibir la lista trae cientos de contratos: mandar la galería completa de
+ * cada uno engorda la página y, con varias fotos por tarjeta, tumbaba Safari
+ * en el iPhone («Ocurrió un problema varias veces», 9 dic 2026).
+ */
+function portada(imagenes: unknown): string | null {
+  return fotosDeInmueble(imagenes)[0] ?? null;
 }
 
 export default async function InventariosPage({ searchParams }: InventariosPageProps) {
@@ -64,7 +75,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
 
       // Del código más reciente al más antiguo: es el orden del selector.
       const { data } = await queryInm.order('arrendasoft_id', { ascending: false, nullsFirst: false });
-      inmuebles = (data || []) as InmuebleElegible[];
+      inmuebles = (data || []).map(({ imagenes, ...inm }) => ({ ...inm, foto: portada(imagenes) }) as InmuebleElegible);
     } else {
       // Todos los contratos activos de la inmobiliaria, también para un
       // asesor: quien recibe casi nunca es el asesor asignado al inmueble.
@@ -79,10 +90,11 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
           .eq('inmobiliaria_id', profile.inmobiliaria_id)
           .in('arrendasoft_id', contratos.map((c) => c.codigo));
         if (error) throw new Error(error.message);
-        inmuebles = (data || []).map((inm) => {
+        inmuebles = (data || []).map(({ imagenes, ...inm }) => {
           const c = porCodigo.get(Number(inm.arrendasoft_id));
           return {
             ...inm,
+            foto: portada(imagenes),
             contrato: c
               ? { id: c.contratoId, numero: c.numero, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin }
               : null,
