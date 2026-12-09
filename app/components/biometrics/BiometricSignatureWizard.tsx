@@ -358,7 +358,7 @@ export default function BiometricSignatureWizard({
             </div>
             <h3 style={{ ...styles.loadingTitle, color: 'var(--on-dark-success)', marginTop: '1rem' }}>¡Firma Registrada Exitosamente!</h3>
             <p style={styles.loadingSubtitle}>
-              El inventario de entrega y sus tareas operativas han sido marcados como **Completados** de forma biométrica in-app. Refrescando datos...
+              El inventario y sus tareas operativas han sido marcados como **Completados** de forma biométrica in-app. Refrescando datos...
             </p>
           </div>
         )}

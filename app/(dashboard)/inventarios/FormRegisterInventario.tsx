@@ -3,6 +3,7 @@
 import { useState, useTransition } from 'react';
 import { registrarInventario } from '@/app/actions/inventarios';
 import SelectorInmueble, { type InmuebleElegible } from './SelectorInmueble';
+import Link from 'next/link';
 import { 
   Building2, 
   ClipboardList, 
@@ -22,6 +23,10 @@ import {
 interface FormRegisterInventarioProps {
   inmuebles: InmuebleElegible[];
   defaultInmuebleId: string;
+  /** entregar: inmueble disponible que se arrienda. recibir: el inquilino lo devuelve. */
+  tipo?: 'entregar' | 'recibir';
+  /** Si la lista no se pudo cargar (al recibir, Nuby no respondió). */
+  errorInmuebles?: string | null;
 }
 
 // Catálogos estándares de ítems por sección para Cumbres Inmobiliaria
@@ -35,7 +40,8 @@ const UTIL_ITEMS = ["Cerradura (Llaves)", "Color Paredes", "Entrepaños", "Inter
 const PUNTO_FIJO_ITEMS = ["Color Paredes", "Interruptores", "Paredes", "Pasamanos", "Plafones y/o Rosetas", "Pisos En", "Techos"];
 const JARDIN_ITEMS = ["Color Paredes", "Interruptores", "Paredes", "Plafones y/o Rosetas", "Pisos En", "Rejas", "Rejilla de Piso", "Tomas Eléctricos"];
 
-export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }: FormRegisterInventarioProps) {
+export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, tipo = 'entregar', errorInmuebles = null }: FormRegisterInventarioProps) {
+  const recibir = tipo === 'recibir';
   const [inmuebleId, setInmuebleId] = useState(defaultInmuebleId);
   const [activeTab, setActiveTab] = useState<'datos' | 'comunes' | 'alcobas' | 'cocina' | 'confirmar'>('datos');
   const [isPending, startTransition] = useTransition();
@@ -144,6 +150,21 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
     });
   };
 
+  // Al recibir, el contrato de Nuby ya trae inquilino, propietario e inicio:
+  // se precargan, pero solo en los campos vacíos, para no pisar lo escrito.
+  const elegirInmueble = (id: string) => {
+    setInmuebleId(id);
+    if (!recibir) return;
+    const contrato = inmuebles.find((i) => i.id === id)?.contrato;
+    if (!contrato) return;
+    setDatosGenerales((prev) => ({
+      ...prev,
+      fecha_inicio_contrato: prev.fecha_inicio_contrato || (contrato.fechaInicio || '').slice(0, 10),
+      inquilino: { ...prev.inquilino, nombre: prev.inquilino.nombre || contrato.inquilino || '' },
+      propietario: { ...prev.propietario, nombre: prev.propietario.nombre || contrato.propietario || '' },
+    }));
+  };
+
   const handleSave = () => {
     if (!inmuebleId) {
       setError('Por favor, selecciona un inmueble.');
@@ -157,14 +178,18 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
       exteriores: exteriores,
       secciones: secciones,
       observaciones_generales: observacionesGenerales,
-      firmas: firmas
+      firmas: firmas,
+      tipo,
     };
 
     const targetInmueble = inmuebles.find(i => i.id === inmuebleId);
-    const titulo = `Inventario de Entrega - ${targetInmueble?.direccion || targetInmueble?.titulo || 'Inmueble'}`;
+    const titulo = `Inventario de ${recibir ? 'Recibo' : 'Entrega'} - ${targetInmueble?.direccion || targetInmueble?.titulo || 'Inmueble'}`;
 
     startTransition(async () => {
-      const result = await registrarInventario(inmuebleId, titulo, payload);
+      const result = await registrarInventario(inmuebleId, titulo, payload, {
+        tipo,
+        contratoId: targetInmueble?.contrato?.id || null,
+      });
       if (result.success) {
         setSuccess('¡El inventario se ha guardado exitosamente!');
         setError(null);
@@ -338,7 +363,45 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
           <section className="glass-card form-section-card">
             <h3 style={styles.sectionTitle}>1. Selección de Inmueble</h3>
             
-            <SelectorInmueble inmuebles={inmuebles} valor={inmuebleId} onCambio={setInmuebleId} />
+            <div role="group" aria-label="Tipo de inventario" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px', marginBottom: '14px' }}>
+              {([
+                { valor: 'entregar', titulo: 'Entregar inmueble', ayuda: 'Se va a arrendar: inmuebles disponibles' },
+                { valor: 'recibir', titulo: 'Recibir inmueble', ayuda: 'El inquilino lo devuelve: contratos activos' },
+              ] as const).map((op) => {
+                const activo = tipo === op.valor;
+                return (
+                  <Link
+                    key={op.valor}
+                    href={`/inventarios?action=new&tipo=${op.valor}`}
+                    replace
+                    aria-current={activo ? 'true' : undefined}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '2px',
+                      minHeight: '44px',
+                      padding: activo ? '9px 11px' : '10px 12px',
+                      borderRadius: '10px',
+                      border: activo ? '2px solid var(--primary)' : '1px solid var(--border-color)',
+                      background: activo ? 'var(--bg-surface-elevated)' : 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    <span style={{ fontWeight: 700, fontSize: '0.95rem' }}>{op.titulo}</span>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{op.ayuda}</span>
+                  </Link>
+                );
+              })}
+            </div>
+
+            {errorInmuebles ? (
+              <p role="alert" style={{ margin: 0, padding: '12px', borderRadius: '8px', background: 'var(--bg-surface-elevated)', color: 'var(--danger)', fontSize: '0.9rem' }}>
+                {errorInmuebles}
+              </p>
+            ) : (
+              <SelectorInmueble inmuebles={inmuebles} valor={inmuebleId} onCambio={elegirInmueble} tipo={tipo} />
+            )}
           </section>
 
           <section className="glass-card form-section-card">
@@ -578,7 +641,7 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId }:
           <section className="glass-card form-section-card">
             <h3 style={styles.sectionTitle}>Observaciones Generales</h3>
             <div className="form-group">
-              <label className="form-label">Escribe aquí las observaciones o compromisos del acta de entrega</label>
+              <label className="form-label">Escribe aquí las observaciones o compromisos del acta de {recibir ? 'recibo' : 'entrega'}</label>
               <textarea 
                 value={observacionesGenerales}
                 onChange={(e) => setObservacionesGenerales(e.target.value)}

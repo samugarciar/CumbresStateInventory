@@ -1,5 +1,8 @@
 import { getCurrentUser } from '@/lib/auth-helpers';
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { contratosActivos } from '@/lib/contratos-activos';
+import type { InmuebleElegible } from './SelectorInmueble';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import FormRegisterInventario from './FormRegisterInventario';
@@ -20,6 +23,7 @@ interface InventariosPageProps {
   searchParams: Promise<{
     action?: string;
     inmuebleId?: string;
+    tipo?: string;
   }>;
 }
 
@@ -40,19 +44,55 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
 
   // 1. Vista de Creación de un Nuevo Inventario
   if (isNewAction) {
-    // Obtener los inmuebles elegibles
-    let queryInm = supabase
-      .from('inmuebles')
-      .select('id, titulo, direccion, unidad, arrendasoft_id, estado, imagenes')
-      .eq('inmobiliaria_id', profile.inmobiliaria_id)
-      .neq('estado', 'inactivo');
+    // ENTREGAR (por defecto): un inmueble disponible que se va a arrendar.
+    // RECIBIR: el inquilino lo devuelve al terminar el contrato; se elige
+    // entre los contratos activos de Nuby.
+    const tipo: 'entregar' | 'recibir' = resolvedParams.tipo === 'recibir' ? 'recibir' : 'entregar';
+    let inmuebles: InmuebleElegible[] = [];
+    let errorContratos: string | null = null;
 
-    if (!isAdmin) {
-      queryInm = queryInm.or(`asesor_id_override.eq.${profile.id},and(asesor_id_override.is.null,asesor_id.eq.${profile.id})`);
+    if (tipo === 'entregar') {
+      let queryInm = supabase
+        .from('inmuebles')
+        .select('id, titulo, direccion, unidad, arrendasoft_id, estado, imagenes')
+        .eq('inmobiliaria_id', profile.inmobiliaria_id)
+        .neq('estado', 'inactivo');
+
+      if (!isAdmin) {
+        queryInm = queryInm.or(`asesor_id_override.eq.${profile.id},and(asesor_id_override.is.null,asesor_id.eq.${profile.id})`);
+      }
+
+      // Del código más reciente al más antiguo: es el orden del selector.
+      const { data } = await queryInm.order('arrendasoft_id', { ascending: false, nullsFirst: false });
+      inmuebles = (data || []) as InmuebleElegible[];
+    } else {
+      // Todos los contratos activos de la inmobiliaria, también para un
+      // asesor: quien recibe casi nunca es el asesor asignado al inmueble.
+      // Se lee con service role, filtrado a la inmobiliaria de quien entra;
+      // al guardar, registrarInventario vuelve a comprobar el contrato.
+      try {
+        const contratos = await contratosActivos();
+        const porCodigo = new Map(contratos.map((c) => [c.codigo, c]));
+        const { data, error } = await createAdminClient()
+          .from('inmuebles')
+          .select('id, titulo, direccion, unidad, arrendasoft_id, estado, imagenes')
+          .eq('inmobiliaria_id', profile.inmobiliaria_id)
+          .in('arrendasoft_id', contratos.map((c) => c.codigo));
+        if (error) throw new Error(error.message);
+        inmuebles = (data || []).map((inm) => {
+          const c = porCodigo.get(Number(inm.arrendasoft_id));
+          return {
+            ...inm,
+            contrato: c
+              ? { id: c.contratoId, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin }
+              : null,
+          } as InmuebleElegible;
+        });
+      } catch (e) {
+        console.error('[Inventarios] No se pudieron leer los contratos activos de Nuby:', e);
+        errorContratos = 'No se pudieron consultar los contratos activos en Nuby. Intenta de nuevo en un momento.';
+      }
     }
-
-    // Del código más reciente al más antiguo: es el orden del selector.
-    const { data: inmuebles } = await queryInm.order('arrendasoft_id', { ascending: false, nullsFirst: false });
 
     return (
       <div style={styles.container} className="animate-fade-in">
@@ -67,9 +107,12 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
           </p>
         </header>
 
-        <FormRegisterInventario 
-          inmuebles={inmuebles || []} 
-          defaultInmuebleId={resolvedParams.inmuebleId || ''} 
+        <FormRegisterInventario
+          key={tipo}
+          tipo={tipo}
+          inmuebles={inmuebles}
+          errorInmuebles={errorContratos}
+          defaultInmuebleId={resolvedParams.inmuebleId || ''}
         />
       </div>
     );
@@ -121,8 +164,8 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
           <h1 style={styles.title}>Inventarios de Viviendas</h1>
           <p style={styles.subtitle}>
             {isAdmin
-              ? 'Listado general de actas de entrega e inspecciones de inmuebles firmadas por tu equipo comercial.'
-              : 'Administra tus inventarios de entrega y genera las actas en formato de impresión.'}
+              ? 'Listado general de actas de entrega y de recibo de inmuebles firmadas por tu equipo comercial.'
+              : 'Administra tus inventarios de entrega y de recibo y genera las actas en formato de impresión.'}
           </p>
         </div>
         <Link href="/inventarios?action=new" className="btn btn-primary" style={styles.addBtn}>
@@ -136,7 +179,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
         {!inventarios || inventarios.length === 0 ? (
           <div style={styles.emptyState} className="glass-card">
             <ClipboardList size={48} color="var(--text-muted)" />
-            <p style={{ marginTop: '1rem', fontWeight: 600 }}>No se han registrado inventarios de entrega.</p>
+            <p style={{ marginTop: '1rem', fontWeight: 600 }}>No se han registrado inventarios.</p>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               Comienza realizando tu primera acta seleccionando el botón "Nuevo Inventario".
             </p>

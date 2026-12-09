@@ -1,19 +1,74 @@
 'use server';
 
 import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/admin';
+import { getCurrentUser } from '@/lib/auth-helpers';
+import { contratosActivos } from '@/lib/contratos-activos';
 import { revalidatePath } from 'next/cache';
 
-export async function registrarInventario(inmuebleId: string, titulo: string, items: any) {
+/**
+ * Guarda un inventario nuevo y sus tareas.
+ *
+ * ENTREGAR (por defecto, como siempre): el inmueble se lee e inserta con la
+ * sesión de quien llama, así que la RLS decide (un asesor, sus inmuebles).
+ *
+ * RECIBIR (9 dic 2026): el inquilino devuelve el inmueble al terminar el
+ * contrato. Quien recibe casi nunca es el asesor asignado, y la RLS no le
+ * deja ver ese inmueble; por eso se lee e inserta con service role, pero
+ * SOLO después de comprobar aquí dos cosas: que el inmueble es de la
+ * inmobiliaria de quien llama y que su contrato sigue activo en Nuby. El
+ * contrato queda asociado al inventario desde el principio. Después el
+ * asesor ve el inmueble por la política «Asesores ven los inmuebles de sus
+ * inventarios» (migración 2026-12-09).
+ */
+export async function registrarInventario(
+  inmuebleId: string,
+  titulo: string,
+  items: any,
+  opciones: { tipo?: 'entregar' | 'recibir'; contratoId?: string | null } = {}
+) {
   if (!inmuebleId || !titulo || !items) {
     return { success: false, error: 'El inmueble, el título y los contenidos son obligatorios.' };
   }
+  const recibir = opciones.tipo === 'recibir';
 
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   if (!user) return { success: false, error: 'Sesión de usuario no válida.' };
 
+  let escritor = supabase;
+  let contratoRecibo: string | null = null;
+
+  if (recibir) {
+    const perfil = await getCurrentUser();
+    if (!perfil?.profile || !['admin', 'asesor'].includes(perfil.profile.rol)) {
+      return { success: false, error: 'No tienes permiso para registrar inventarios.' };
+    }
+    escritor = createAdminClient() as unknown as typeof supabase;
+
+    const { data: inmRecibo } = await escritor
+      .from('inmuebles')
+      .select('arrendasoft_id, inmobiliaria_id')
+      .eq('id', inmuebleId)
+      .maybeSingle();
+    if (!inmRecibo || inmRecibo.inmobiliaria_id !== perfil.profile.inmobiliaria_id) {
+      return { success: false, error: 'Ese inmueble no es de tu inmobiliaria.' };
+    }
+
+    let contrato;
+    try {
+      contrato = (await contratosActivos()).find((c) => c.codigo === Number(inmRecibo.arrendasoft_id));
+    } catch {
+      return { success: false, error: 'No se pudo confirmar el contrato en Nuby. Intenta de nuevo en un momento.' };
+    }
+    if (!contrato) {
+      return { success: false, error: 'Ese inmueble ya no tiene un contrato activo en Nuby.' };
+    }
+    contratoRecibo = contrato.contratoId || opciones.contratoId || null;
+  }
+
   // 1. Obtener el inmueble para heredar de forma transparente el arrendasoft_contrato_id
-  const { data: inmueble, error: inmErr } = await supabase
+  const { data: inmueble, error: inmErr } = await escritor
     .from('inmuebles')
     .select('arrendasoft_contrato_id, inmobiliaria_id, direccion')
     .eq('id', inmuebleId)
@@ -24,7 +79,7 @@ export async function registrarInventario(inmuebleId: string, titulo: string, it
   }
 
   // 2. Insertar inventario con estado pendiente y contrato heredado
-  const { data: nuevoInventario, error } = await supabase
+  const { data: nuevoInventario, error } = await escritor
     .from('inventarios')
     .insert({
       inmueble_id: inmuebleId,
@@ -32,7 +87,7 @@ export async function registrarInventario(inmuebleId: string, titulo: string, it
       items,
       creado_por: user.id,
       estado: 'pendiente', // Por defecto pendiente
-      arrendasoft_contrato_id: inmueble.arrendasoft_contrato_id || null, // Mapeo automático de la relación
+      arrendasoft_contrato_id: contratoRecibo || inmueble.arrendasoft_contrato_id || null,
     })
     .select('id')
     .single();
@@ -43,9 +98,7 @@ export async function registrarInventario(inmuebleId: string, titulo: string, it
 
   // 3. Crear tareas automáticas asociadas al inventario sin columnas de ZapSign
   try {
-    const { error: taskErr } = await supabase
-      .from('tareas')
-      .insert([
+    const tareas = [
         {
           inmobiliaria_id: inmueble.inmobiliaria_id,
           usuario_id: user.id, // Asignado al creador del inventario (asesor/admin)
@@ -76,7 +129,12 @@ export async function registrarInventario(inmuebleId: string, titulo: string, it
           titulo: 'Firmar contrato',
           estado: 'pendiente'
         }
-      ]);
+    ];
+    // Al recibir, el contrato ya viene de Nuby y no se firma uno nuevo: solo
+    // queda la tarea de firmar el inventario.
+    const { error: taskErr } = await supabase
+      .from('tareas')
+      .insert(recibir ? tareas.filter((t) => t.titulo === 'Firmar inventario') : tareas);
 
     if (taskErr) {
       console.error('[Biometrics] Error crítico al insertar tareas del inventario:', taskErr.message);

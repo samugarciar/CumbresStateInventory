@@ -150,7 +150,7 @@ export default async function PrintInventarioPage({ params }: PrintInventarioPag
             </div>
           </div>
           <div style={styles.headerRight}>
-            <h1 style={styles.headerDocTitle}>INVENTARIO DE ENTREGA VIVIENDAS</h1>
+            <h1 style={styles.headerDocTitle}>INVENTARIO DE {items?.tipo === 'recibir' ? 'RECIBO' : 'ENTREGA'} VIVIENDAS</h1>
             <div style={styles.fichaGrid}>
               <div style={styles.fichaBox}>
                 <span style={styles.fichaLabel}>FECHA INICIO CONTRATO</span>

@@ -11,6 +11,24 @@ export interface InmuebleElegible {
   arrendasoft_id?: number | null;
   estado?: string;
   imagenes?: unknown;
+  /** Solo al recibir: el contrato activo de Nuby de este inmueble. */
+  contrato?: ContratoDelInmueble | null;
+}
+
+export interface ContratoDelInmueble {
+  id: string;
+  inquilino: string | null;
+  propietario: string | null;
+  fechaInicio: string | null;
+  fechaFin: string | null;
+}
+
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+
+/** «2027-03-15» → «15 mar 2027», sin pasar por Date (una fecha sola no tiene zona). */
+function fechaCorta(fecha: string | null): string {
+  const m = (fecha || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${Number(m[3])} ${MESES[Number(m[2]) - 1]} ${m[1]}` : '';
 }
 
 /** Cuántas fotos se muestran por inmueble en la tira: suficientes para reconocerlo. */
@@ -80,22 +98,29 @@ function Fotos({ fotos }: { fotos: string[] }) {
  *
  * Pedido de Samuel (7 dic 2026): reemplaza el desplegable con
  * «[código] Título - (dirección)» y los botones Disponibles / Arrendados.
+ *
+ * Al RECIBIR (9 dic) la lista son los inmuebles con contrato activo en Nuby
+ * (ya vienen filtrados del servidor) y cada tarjeta dice el inquilino y
+ * hasta cuándo va el contrato; la búsqueda también encuentra por inquilino.
  */
 export default function SelectorInmueble({
   inmuebles,
   valor,
   onCambio,
+  tipo = 'entregar',
 }: {
   inmuebles: InmuebleElegible[];
   valor: string;
   onCambio: (id: string) => void;
+  tipo?: 'entregar' | 'recibir';
 }) {
+  const recibir = tipo === 'recibir';
   const [busqueda, setBusqueda] = useState('');
 
   const ordenados = useMemo(
     () =>
       inmuebles
-        .filter((inm) => inm.estado === 'disponible' || inm.id === valor)
+        .filter((inm) => recibir || inm.estado === 'disponible' || inm.id === valor)
         .sort((a, b) => (b.arrendasoft_id ?? -1) - (a.arrendasoft_id ?? -1)),
     // Solo cambia si cambia la lista; el elegido por enlace ya viene al montar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -106,7 +131,7 @@ export default function SelectorInmueble({
     const q = busqueda.trim().toLowerCase();
     if (!q) return ordenados;
     return ordenados.filter((inm) =>
-      [String(inm.arrendasoft_id ?? ''), inm.direccion, inm.unidad, inm.titulo]
+      [String(inm.arrendasoft_id ?? ''), inm.direccion, inm.unidad, inm.titulo, inm.contrato?.inquilino]
         .some((campo) => (campo || '').toLowerCase().includes(q))
     );
   }, [ordenados, busqueda]);
@@ -119,8 +144,8 @@ export default function SelectorInmueble({
         <Search size={16} color="var(--text-muted)" aria-hidden="true" style={styles.lupa} />
         <input
           type="search"
-          aria-label="Buscar inmueble por código, dirección o unidad"
-          placeholder="Buscar por código, dirección o unidad"
+          aria-label={recibir ? 'Buscar por código, dirección, unidad o inquilino' : 'Buscar inmueble por código, dirección o unidad'}
+          placeholder={recibir ? 'Buscar por código, dirección, unidad o inquilino' : 'Buscar por código, dirección o unidad'}
           className="form-input"
           value={busqueda}
           onChange={(e) => setBusqueda(e.target.value)}
@@ -140,7 +165,9 @@ export default function SelectorInmueble({
       <div role="radiogroup" aria-label="Inmueble a inventariar" style={styles.lista}>
         {visibles.length === 0 && (
           <p style={styles.vacio}>
-            {busqueda ? 'Ningún inmueble disponible coincide con la búsqueda.' : 'No hay inmuebles disponibles.'}
+            {recibir
+              ? busqueda ? 'Ningún contrato activo coincide con la búsqueda.' : 'No hay contratos activos.'
+              : busqueda ? 'Ningún inmueble disponible coincide con la búsqueda.' : 'No hay inmuebles disponibles.'}
           </p>
         )}
         {visibles.map((inm) => {
@@ -160,10 +187,16 @@ export default function SelectorInmueble({
               <span style={styles.texto}>
                 <span style={styles.codigo}>[{inm.arrendasoft_id ?? 's/c'}]</span>{' '}
                 <span>{descripcion}</span>
-                {inm.estado && inm.estado !== 'disponible' && (
+                {!recibir && inm.estado && inm.estado !== 'disponible' && (
                   <span style={styles.estado}> · {inm.estado}</span>
                 )}
               </span>
+              {recibir && inm.contrato && (
+                <span style={styles.contrato}>
+                  {inm.contrato.inquilino ? `Inquilino: ${inm.contrato.inquilino}` : 'Inquilino sin nombre en Nuby'}
+                  {inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''}
+                </span>
+              )}
               {activo && (
                 <span style={styles.marca} aria-hidden="true">
                   <Check size={14} strokeWidth={3} />
@@ -174,7 +207,11 @@ export default function SelectorInmueble({
         })}
       </div>
       <p style={styles.cuenta}>
-        {visibles.length} {visibles.length === 1 ? 'inmueble disponible' : 'inmuebles disponibles'} · del código más reciente al más antiguo
+        {visibles.length}{' '}
+        {recibir
+          ? visibles.length === 1 ? 'contrato activo' : 'contratos activos'
+          : visibles.length === 1 ? 'inmueble disponible' : 'inmuebles disponibles'}{' '}
+        · del código más reciente al más antiguo
       </p>
     </div>
   );
@@ -260,6 +297,7 @@ const styles: Record<string, React.CSSProperties> = {
   texto: { fontSize: '0.95rem', lineHeight: 1.35, color: 'var(--text-primary)', paddingRight: '28px' },
   codigo: { fontWeight: 700, fontVariantNumeric: 'tabular-nums' },
   estado: { color: 'var(--text-muted)' },
+  contrato: { fontSize: '0.85rem', lineHeight: 1.35, color: 'var(--text-secondary)', paddingRight: '28px' },
   marca: {
     position: 'absolute',
     right: '10px',

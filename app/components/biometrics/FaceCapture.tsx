@@ -162,7 +162,7 @@ export default function FaceCapture({ title, subtitle, onSave, onBack }: FaceCap
         <div style={styles.consentCard} className="glass-card">
           <ShieldAlert size={40} color="var(--on-dark-warning)" style={{ marginBottom: '1rem' }} />
           <p style={styles.consentText}>
-            Para garantizar la validez legal del acta de entrega, Cumbres Inmobiliaria recopilará una fotografía facial de seguridad en vivo (selfie) y una firma digital.
+            Para garantizar la validez legal del acta del inventario, Cumbres Inmobiliaria recopilará una fotografía facial de seguridad en vivo (selfie) y una firma digital.
           </p>
           <p style={styles.consentText}>
             Esta información se tratará de manera estrictamente confidencial, se almacenará en servidores seguros protegidos por cifrado y se utilizará de forma exclusiva para fines de verificación del inventario del inmueble en caso de disputas. No será cedida a terceros.
