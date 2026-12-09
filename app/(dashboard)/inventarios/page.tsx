@@ -84,7 +84,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
           return {
             ...inm,
             contrato: c
-              ? { id: c.contratoId, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin }
+              ? { id: c.contratoId, numero: c.numero, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin }
               : null,
           } as InmuebleElegible;
         });

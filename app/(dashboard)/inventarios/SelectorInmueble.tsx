@@ -17,6 +17,8 @@ export interface InmuebleElegible {
 
 export interface ContratoDelInmueble {
   id: string;
+  /** El número de contrato que usa el equipo en Nuby (consecutivo). */
+  numero?: string | null;
   inquilino: string | null;
   propietario: string | null;
   fechaInicio: string | null;
@@ -131,7 +133,7 @@ export default function SelectorInmueble({
     const q = busqueda.trim().toLowerCase();
     if (!q) return ordenados;
     return ordenados.filter((inm) =>
-      [String(inm.arrendasoft_id ?? ''), inm.direccion, inm.unidad, inm.titulo, inm.contrato?.inquilino]
+      [String(inm.arrendasoft_id ?? ''), inm.direccion, inm.unidad, inm.titulo, inm.contrato?.inquilino, inm.contrato?.numero]
         .some((campo) => (campo || '').toLowerCase().includes(q))
     );
   }, [ordenados, busqueda]);
@@ -144,8 +146,8 @@ export default function SelectorInmueble({
         <Search size={16} color="var(--text-muted)" aria-hidden="true" style={styles.lupa} />
         <input
           type="search"
-          aria-label={recibir ? 'Buscar por código, dirección, unidad o inquilino' : 'Buscar inmueble por código, dirección o unidad'}
-          placeholder={recibir ? 'Buscar por código, dirección, unidad o inquilino' : 'Buscar por código, dirección o unidad'}
+          aria-label={recibir ? 'Buscar por número de contrato, código, dirección, unidad o inquilino' : 'Buscar inmueble por código, dirección o unidad'}
+          placeholder={recibir ? 'Buscar por contrato, código, dirección o inquilino' : 'Buscar por código, dirección o unidad'}
           className="form-input"
           value={busqueda}
           onChange={(e) => setBusqueda(e.target.value)}
@@ -193,6 +195,7 @@ export default function SelectorInmueble({
               </span>
               {recibir && inm.contrato && (
                 <span style={styles.contrato}>
+                  {inm.contrato.numero ? `Contrato ${inm.contrato.numero} · ` : ''}
                   {inm.contrato.inquilino ? `Inquilino: ${inm.contrato.inquilino}` : 'Inquilino sin nombre en Nuby'}
                   {inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''}
                 </span>

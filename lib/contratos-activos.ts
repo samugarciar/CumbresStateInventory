@@ -14,6 +14,8 @@ import { fetchContratosNuby, getNubyConfig, obtenerTokenJWT } from '@/lib/nuby';
  */
 export interface ContratoActivo {
   contratoId: string;
+  /** El número de contrato que ve el equipo en Nuby (p. ej. 491); no es el contratoId interno. */
+  numero: string | null;
   /** El código del inmueble en Nuby: casa con inmuebles.arrendasoft_id. */
   codigo: number;
   inquilino: string | null;
@@ -59,6 +61,7 @@ export async function contratosActivos(): Promise<ContratoActivo[]> {
     if (!Number.isFinite(codigo)) continue;
     contratos.push({
       contratoId: String(c.contrato_id ?? c.id ?? c.consecutivo ?? ''),
+      numero: texto(c.consecutivo),
       codigo,
       inquilino: nombresDePersonas(c.inquilino),
       propietario: nombresDePersonas(c.propietario),
