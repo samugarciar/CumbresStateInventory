@@ -33,13 +33,27 @@ export interface NubyConfig {
   clientSecret?: string;
 }
 
+/** Nuestra instancia desde la migración de Nuby a su nube nueva (9 dic 2026). */
+export const INSTANCIA_POR_DEFECTO = 'invosadia.nuby.one';
+
+/**
+ * El 9 dic 2026 Nuby movió las instancias de `<x>.arrendasoft.co` a
+ * `<x>.nuby.one`. El dominio viejo solo redirige (301) las páginas y las
+ * fotos; la API ya no funciona ahí (el login responde 500 y un POST no sigue
+ * redirecciones). Si alguna variable de entorno o un formulario trae todavía
+ * el dominio viejo, se traduce al nuevo en vez de fallar.
+ */
+export function migrarDominioNuby(host: string): string {
+  return host.replace(/\.arrendasoft\.co$/i, '.nuby.one');
+}
+
 /**
  * Obtiene las credenciales de Nuby/Arrendasoft desde las variables de entorno o parámetros.
  */
 export function getNubyConfig(overrides?: Partial<NubyConfig>): NubyConfig {
-  const rawInstancia = overrides?.instancia || process.env.NUBY_API_INSTANCIA || 'invosadia.arrendasoft.co';
+  const rawInstancia = overrides?.instancia || process.env.NUBY_API_INSTANCIA || INSTANCIA_POR_DEFECTO;
   // Limpiar http://, https:// y barras diagonales finales
-  const cleanInstancia = rawInstancia.replace(/^(https?:\/\/)?/, '').replace(/\/$/, '');
+  const cleanInstancia = migrarDominioNuby(rawInstancia.replace(/^(https?:\/\/)?/, '').replace(/\/$/, ''));
   
   return {
     instancia: cleanInstancia,
@@ -51,11 +65,11 @@ export function getNubyConfig(overrides?: Partial<NubyConfig>): NubyConfig {
 /**
  * Autentica con la API de Nuby/Arrendasoft para obtener un JWT temporal (válido por 1 hora).
  *
- * OJO: la ruta difiere de la documentación oficial de Nuby. En los despliegues
- * *.arrendasoft.co (como el nuestro) el login vive en /auth/login y recibe
- * {username, password}; la ruta documentada /login con {client_id, client_secret}
- * devuelve 405 ahí. Probamos primero la que funciona en producción y dejamos la
- * documentada como respaldo por si la instancia migra al dominio nuby.app.
+ * OJO: la ruta difiere de la documentación oficial de Nuby. En nuestra
+ * instancia (antes *.arrendasoft.co, desde el 9 dic 2026 *.nuby.one) el login
+ * vive en /auth/login y recibe {username, password}; la ruta documentada
+ * /login con {client_id, client_secret} devuelve 405. Probamos primero la que
+ * funciona en producción y dejamos la documentada como respaldo.
  */
 export async function obtenerTokenJWT(config: NubyConfig): Promise<string> {
   const { instancia, clientId, clientSecret } = config;
@@ -112,7 +126,7 @@ export async function obtenerTokenJWT(config: NubyConfig): Promise<string> {
 
         if (res.ok) {
           const data = await res.json();
-          // El campo varía por despliegue: `token` en arrendasoft.co, `jwt` en la doc oficial.
+          // El campo varía por despliegue: `token` en nuestra instancia, `jwt` en la doc oficial.
           const token = data.token || data.jwt || data.access_token;
           if (token) return token;
           errores.push(`${intento.url} → 200 pero sin campo token/jwt en la respuesta`);

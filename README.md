@@ -184,7 +184,7 @@ Abre [http://localhost:3000](http://localhost:3000).
 | Categoría | Variables |
 |---|---|
 | Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
-| ERP Nuby | `NUBY_API_INSTANCIA`, `NUBY_CLIENT_ID`, `NUBY_CLIENT_SECRET` |
+| ERP Nuby | `NUBY_API_INSTANCIA` (`invosadia.nuby.one` desde el 9 dic 2026), `NUBY_CLIENT_ID`, `NUBY_CLIENT_SECRET` |
 | IA | `OPENAI_API_KEY`, `BI_MODEL` (opcional), `AGENTE_COMERCIAL_MODELO*` (opcional) |
 | n8n | `N8N_WEBHOOK_URL` (captación), `N8N_AGENTE_COMERCIAL_TOKEN`, `N8N_APERTURA_VEREDICTO_*` |
 | Mercado Libre | `ML_CLIENT_ID`, `ML_CLIENT_SECRET` |

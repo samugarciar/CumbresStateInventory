@@ -21,7 +21,7 @@ interface SyncClientProps {
 }
 
 export default function SyncClient({ defaultInstancia }: SyncClientProps) {
-  const [instancia, setInstancia] = useState(defaultInstancia || 'invosadia.arrendasoft.co');
+  const [instancia, setInstancia] = useState(defaultInstancia || 'invosadia.nuby.one');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [loading, setLoading] = useState(false);
@@ -130,7 +130,7 @@ export default function SyncClient({ defaultInstancia }: SyncClientProps) {
                       className="form-input"
                       value={instancia}
                       onChange={(e) => setInstancia(e.target.value)}
-                      placeholder="ej. invosadia.arrendasoft.co"
+                      placeholder="ej. invosadia.nuby.one"
                       style={styles.input}
                     />
                     <small style={styles.helpText}>URL asignada por Nuby para tu inmobiliaria.</small>

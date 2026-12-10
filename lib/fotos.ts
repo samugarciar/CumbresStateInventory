@@ -1,3 +1,5 @@
+import { migrarDominioNuby } from './nuby';
+
 // Normalización de las URLs de fotos que llegan del ERP (Nuby/Arrendasoft).
 //
 // El 40% de las fotos guardadas (2.779 de 6.867, en 205 inmuebles) quedó con
@@ -12,6 +14,11 @@
 // La corrupción es UN solo patrón, confirmado contra las 6.867 URLs guardadas:
 // dominio terminado en "img" + ruta que arranca en "/fotos/". Se corrige solo
 // ese caso; cualquier otra URL se deja intacta.
+//
+// Además, el 9 dic 2026 Nuby migró la instancia a *.nuby.one. Las fotos
+// guardadas con *.arrendasoft.co siguen cargando por un 301, pero se pasan al
+// dominio nuevo para no depender de que Nuby mantenga esa redirección (y para
+// no pagar el salto extra). Mismo archivo, misma ruta: verificado con 200.
 
 /** Repara una URL de foto del ERP. Devuelve null si no es utilizable. */
 export function normalizarUrlFoto(valor: unknown): string | null {
@@ -25,9 +32,9 @@ export function normalizarUrlFoto(valor: unknown): string | null {
 
   // "…coimg" + "/fotos/…"  →  "…co" + "/img/fotos/…"
   if (/img$/i.test(dominio) && /^\/fotos\//i.test(ruta)) {
-    return `${esquema}${dominio.slice(0, -3)}/img${ruta}`;
+    return `${esquema}${migrarDominioNuby(dominio.slice(0, -3))}/img${ruta}`;
   }
-  return url;
+  return `${esquema}${migrarDominioNuby(dominio)}${ruta}`;
 }
 
 /** Lista de fotos utilizables de un inmueble, ya reparadas y sin duplicados. */
