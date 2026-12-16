@@ -6,7 +6,7 @@
   "crons": [
     {
       "path": "/api/cron/sync-nuby",
-      "schedule": "0 5 * * *"
+      "schedule": "0 * * * *"
     }
   ]
 }

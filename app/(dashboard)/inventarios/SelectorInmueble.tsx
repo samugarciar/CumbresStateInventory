@@ -12,7 +12,7 @@ export interface InmuebleElegible {
   estado?: string;
   /** La primera foto, ya reparada en el servidor (ver page.tsx). */
   foto?: string | null;
-  /** Solo al recibir: el contrato activo de Nuby de este inmueble. */
+  /** Al recibir, el contrato activo de Nuby; al entregar, el contrato recién empezado de un inmueble ya arrendado. */
   contrato?: ContratoDelInmueble | null;
 }
 
@@ -24,6 +24,23 @@ export interface ContratoDelInmueble {
   propietario: string | null;
   fechaInicio: string | null;
   fechaFin: string | null;
+}
+
+/** Un contrato nuevo de Nuby cuyo inmueble aún no llega a la plataforma. */
+export interface ContratoSinInmueble {
+  codigo: number;
+  numero: string | null;
+  direccion: string | null;
+}
+
+/** Para buscar: sin tildes ni mayúsculas, la puntuación como espacio. */
+function normalizar(s: string | null | undefined): string {
+  return (s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9#]+/g, ' ')
+    .trim();
 }
 
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
@@ -86,7 +103,8 @@ function Foto({ url }: { url: string | null | undefined }) {
 /**
  * La elección del inmueble a inventariar: una lista que se recorre con el
  * dedo, del código más reciente al más viejo, con la foto de portada de
- * cada inmueble para reconocerlo de un vistazo. Solo disponibles; el que llegue
+ * cada inmueble para reconocerlo de un vistazo. Disponibles (y, desde el 16 dic,
+ * los recién arrendados que aún no tienen acta de entrega); el que llegue
  * ya elegido por enlace (?inmuebleId=) se muestra aunque no lo esté.
  *
  * Pedido de Samuel (7 dic 2026): reemplaza el desplegable con
@@ -101,11 +119,13 @@ export default function SelectorInmueble({
   valor,
   onCambio,
   tipo = 'entregar',
+  pendientes = [],
 }: {
   inmuebles: InmuebleElegible[];
   valor: string;
   onCambio: (id: string) => void;
   tipo?: 'entregar' | 'recibir';
+  pendientes?: ContratoSinInmueble[];
 }) {
   const recibir = tipo === 'recibir';
   const [busqueda, setBusqueda] = useState('');
@@ -114,7 +134,7 @@ export default function SelectorInmueble({
   const ordenados = useMemo(
     () =>
       inmuebles
-        .filter((inm) => recibir || inm.estado === 'disponible' || inm.id === valor)
+        .filter((inm) => recibir || inm.estado === 'disponible' || inm.contrato || inm.id === valor)
         .sort((a, b) => (b.arrendasoft_id ?? -1) - (a.arrendasoft_id ?? -1)),
     // Solo cambia si cambia la lista; el elegido por enlace ya viene al montar.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -122,11 +142,11 @@ export default function SelectorInmueble({
   );
 
   const visibles = useMemo(() => {
-    const q = busqueda.trim().toLowerCase();
+    const q = normalizar(busqueda);
     if (!q) return ordenados;
     return ordenados.filter((inm) =>
       [String(inm.arrendasoft_id ?? ''), inm.direccion, inm.unidad, inm.titulo, inm.contrato?.inquilino, inm.contrato?.numero]
-        .some((campo) => (campo || '').toLowerCase().includes(q))
+        .some((campo) => normalizar(campo).includes(q))
     );
   }, [ordenados, busqueda]);
 
@@ -164,7 +184,7 @@ export default function SelectorInmueble({
           <p style={styles.vacio}>
             {recibir
               ? busqueda ? 'Ningún contrato activo coincide con la búsqueda.' : 'No hay contratos activos.'
-              : busqueda ? 'Ningún inmueble disponible coincide con la búsqueda.' : 'No hay inmuebles disponibles.'}
+              : busqueda ? 'Ningún inmueble para entregar coincide con la búsqueda.' : 'No hay inmuebles para entregar.'}
           </p>
         )}
         {visibles.slice(0, mostrando).map((inm) => {
@@ -186,14 +206,16 @@ export default function SelectorInmueble({
                   <span style={styles.codigo}>[{inm.arrendasoft_id ?? 's/c'}]</span>{' '}
                   <span>{descripcion}</span>
                   {!recibir && inm.estado && inm.estado !== 'disponible' && (
-                    <span style={styles.estado}> · {inm.estado}</span>
+                    <span style={styles.estado}> · {inm.contrato ? 'recién arrendado' : inm.estado}</span>
                   )}
                 </span>
-                {recibir && inm.contrato && (
+                {inm.contrato && (
                   <span style={styles.contrato}>
                     {inm.contrato.numero ? `Contrato ${inm.contrato.numero} · ` : ''}
                     {inm.contrato.inquilino ? `Inquilino: ${inm.contrato.inquilino}` : 'Inquilino sin nombre en Nuby'}
-                    {inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''}
+                    {recibir
+                      ? inm.contrato.fechaFin ? ` · contrato hasta el ${fechaCorta(inm.contrato.fechaFin)}` : ''
+                      : inm.contrato.fechaInicio ? ` · contrato desde el ${fechaCorta(inm.contrato.fechaInicio)}` : ''}
                   </span>
                 )}
               </span>
@@ -215,15 +237,34 @@ export default function SelectorInmueble({
         {visibles.length}{' '}
         {recibir
           ? visibles.length === 1 ? 'contrato activo' : 'contratos activos'
-          : visibles.length === 1 ? 'inmueble disponible' : 'inmuebles disponibles'}{' '}
+          : visibles.length === 1 ? 'inmueble para entregar' : 'inmuebles para entregar'}{' '}
         · del código más reciente al más antiguo
       </p>
+      {pendientes.length > 0 && (
+        <p style={styles.pendientes}>
+          {pendientes.length === 1 ? 'Un contrato nuevo de Nuby' : `${pendientes.length} contratos nuevos de Nuby`} todavía
+          no {pendientes.length === 1 ? 'tiene' : 'tienen'} su inmueble en la plataforma:{' '}
+          {pendientes
+            .map((p) => `${p.numero ? `contrato ${p.numero}, ` : ''}[${p.codigo}]${p.direccion ? ` ${p.direccion}` : ''}`)
+            .join('; ')}
+          . Se trae solo en la próxima sincronización con Nuby, cada hora; entonces aparece aquí.
+        </p>
+      )}
     </div>
   );
 }
 
 const styles: Record<string, React.CSSProperties> = {
   contenedor: { display: 'flex', flexDirection: 'column', gap: '10px' },
+  pendientes: {
+    margin: 0,
+    padding: '10px 12px',
+    borderRadius: '8px',
+    border: '1px dashed var(--border-color)',
+    fontSize: '13px',
+    lineHeight: 1.45,
+    color: 'var(--text-muted)',
+  },
   buscador: { position: 'relative' },
   lupa: { position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' },
   campoBusqueda: {

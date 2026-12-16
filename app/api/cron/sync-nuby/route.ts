@@ -1,7 +1,9 @@
-// Sincronización diaria de inventario con Nuby/Arrendasoft (medianoche, Bogotá).
+// Sincronización de inventario con Nuby/Arrendasoft, cada hora.
 //
-// La dispara Vercel Cron (ver vercel.json): `0 5 * * *` en UTC = 00:00 en
-// America/Bogota (UTC-5, sin horario de verano). Vercel manda la cabecera
+// La dispara Vercel Cron (ver vercel.json): `0 * * * *`, en punto. Hasta el
+// 16 dic 2026 corría una vez al día a medianoche, y un inmueble creado en
+// Nuby con su contrato no se podía inventariar hasta el día siguiente
+//. Vercel manda la cabecera
 // `Authorization: Bearer $CRON_SECRET` cuando esa variable existe en el proyecto;
 // sin ella la ruta no corre.
 //

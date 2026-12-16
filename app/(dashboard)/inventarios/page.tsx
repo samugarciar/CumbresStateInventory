@@ -1,9 +1,9 @@
 import { getCurrentUser } from '@/lib/auth-helpers';
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
-import { contratosActivos } from '@/lib/contratos-activos';
+import { contratosActivos, empezoHacePoco, DIAS_ENTREGA_RECIENTE, type ContratoActivo } from '@/lib/contratos-activos';
 import { fotosDeInmueble } from '@/lib/fotos';
-import type { InmuebleElegible } from './SelectorInmueble';
+import type { ContratoDelInmueble, ContratoSinInmueble, InmuebleElegible } from './SelectorInmueble';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import FormRegisterInventario from './FormRegisterInventario';
@@ -38,6 +38,22 @@ function portada(imagenes: unknown): string | null {
   return fotosDeInmueble(imagenes)[0] ?? null;
 }
 
+function contratoDe(c: ContratoActivo): ContratoDelInmueble {
+  return { id: c.contratoId, numero: c.numero, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin };
+}
+
+/**
+ * Contratos activos cuyo inmueble todavía no está en la plataforma: Nuby
+ * crea el inmueble y el contrato al tiempo, y la sincronización lo trae en
+ * su próxima vuelta. Se muestran para que el asesor sepa que existe y por
+ * qué aún no lo puede elegir (16 dic 2026).
+ */
+function sinInmueble(contratos: ContratoActivo[], codigosEnBase: Set<number>): ContratoSinInmueble[] {
+  return contratos
+    .filter((c) => !codigosEnBase.has(c.codigo))
+    .map((c) => ({ codigo: c.codigo, numero: c.numero, direccion: c.direccion }));
+}
+
 export default async function InventariosPage({ searchParams }: InventariosPageProps) {
   const user = await getCurrentUser();
   if (!user || !user.profile) {
@@ -61,6 +77,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
     const tipo: 'entregar' | 'recibir' = resolvedParams.tipo === 'recibir' ? 'recibir' : 'entregar';
     let inmuebles: InmuebleElegible[] = [];
     let errorContratos: string | null = null;
+    let pendientes: ContratoSinInmueble[] = [];
 
     if (tipo === 'entregar') {
       let queryInm = supabase
@@ -76,6 +93,52 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
       // Del código más reciente al más antiguo: es el orden del selector.
       const { data } = await queryInm.order('arrendasoft_id', { ascending: false, nullsFirst: false });
       inmuebles = (data || []).map(({ imagenes, ...inm }) => ({ ...inm, foto: portada(imagenes) }) as InmuebleElegible);
+
+      // También los RECIÉN ARRENDADOS que aún no tienen acta de entrega: el
+      // contrato se firma en Nuby antes de entregar, y desde ese momento el
+      // inmueble queda arrendado y sale de los disponibles. Como al recibir,
+      // quien entrega no siempre es el asesor asignado: se leen con service
+      // role filtrados a la inmobiliaria, y registrarInventario vuelve a
+      // comprobar el contrato al guardar. Si Nuby no responde, la lista de
+      // disponibles sigue sirviendo.
+      try {
+        const recientes = (await contratosActivos()).filter((c) => empezoHacePoco(c.fechaInicio));
+        if (recientes.length) {
+          const admin = createAdminClient();
+          const { data: arrendados, error } = await admin
+            .from('inmuebles')
+            .select('id, titulo, direccion, unidad, arrendasoft_id, estado, imagenes')
+            .eq('inmobiliaria_id', profile.inmobiliaria_id)
+            .neq('estado', 'inactivo')
+            .in('arrendasoft_id', recientes.map((c) => c.codigo));
+          if (error) throw new Error(error.message);
+
+          // El acta de entrega puede hacerse unos días antes de que empiece
+          // el contrato; cualquiera de esa ventana cuenta como hecha.
+          const ids = (arrendados || []).map((i) => i.id);
+          const { data: actas } = ids.length
+            ? await admin.from('inventarios').select('inmueble_id, created_at, tipo:items->>tipo').in('inmueble_id', ids)
+            : { data: [] as { inmueble_id: string; created_at: string; tipo: string | null }[] };
+
+          const porCodigo = new Map(recientes.map((c) => [c.codigo, c]));
+          const yaListados = new Map(inmuebles.map((i) => [i.id, i]));
+          for (const { imagenes, ...inm } of arrendados || []) {
+            const c = porCodigo.get(Number(inm.arrendasoft_id));
+            if (!c) continue;
+            const desde = Date.parse(`${(c.fechaInicio || '').slice(0, 10)}T00:00:00-05:00`) - DIAS_ENTREGA_RECIENTE * 86_400_000;
+            const entregado = (actas || []).some(
+              (a) => a.inmueble_id === inm.id && a.tipo !== 'recibir' && Date.parse(a.created_at) >= desde
+            );
+            if (entregado) continue;
+            const propio = yaListados.get(inm.id);
+            if (propio) propio.contrato = contratoDe(c);
+            else inmuebles.push({ ...inm, foto: portada(imagenes), contrato: contratoDe(c) } as InmuebleElegible);
+          }
+          pendientes = sinInmueble(recientes, new Set((arrendados || []).map((i) => Number(i.arrendasoft_id))));
+        }
+      } catch (e) {
+        console.error('[Inventarios] No se pudieron leer los contratos recientes de Nuby:', e);
+      }
     } else {
       // Todos los contratos activos de la inmobiliaria, también para un
       // asesor: quien recibe casi nunca es el asesor asignado al inmueble.
@@ -92,14 +155,9 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
         if (error) throw new Error(error.message);
         inmuebles = (data || []).map(({ imagenes, ...inm }) => {
           const c = porCodigo.get(Number(inm.arrendasoft_id));
-          return {
-            ...inm,
-            foto: portada(imagenes),
-            contrato: c
-              ? { id: c.contratoId, numero: c.numero, inquilino: c.inquilino, propietario: c.propietario, fechaInicio: c.fechaInicio, fechaFin: c.fechaFin }
-              : null,
-          } as InmuebleElegible;
+          return { ...inm, foto: portada(imagenes), contrato: c ? contratoDe(c) : null } as InmuebleElegible;
         });
+        pendientes = sinInmueble(contratos.filter((c) => empezoHacePoco(c.fechaInicio)), new Set((data || []).map((i) => Number(i.arrendasoft_id))));
       } catch (e) {
         console.error('[Inventarios] No se pudieron leer los contratos activos de Nuby:', e);
         errorContratos = 'No se pudieron consultar los contratos activos en Nuby. Intenta de nuevo en un momento.';
@@ -124,6 +182,7 @@ export default async function InventariosPage({ searchParams }: InventariosPageP
           tipo={tipo}
           inmuebles={inmuebles}
           errorInmuebles={errorContratos}
+          pendientes={pendientes}
           defaultInmuebleId={resolvedParams.inmuebleId || ''}
         />
       </div>

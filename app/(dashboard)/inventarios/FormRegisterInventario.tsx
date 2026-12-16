@@ -2,7 +2,7 @@
 
 import { useState, useTransition } from 'react';
 import { registrarInventario } from '@/app/actions/inventarios';
-import SelectorInmueble, { type InmuebleElegible } from './SelectorInmueble';
+import SelectorInmueble, { type ContratoSinInmueble, type InmuebleElegible } from './SelectorInmueble';
 import Link from 'next/link';
 import { 
   Building2, 
@@ -27,6 +27,8 @@ interface FormRegisterInventarioProps {
   tipo?: 'entregar' | 'recibir';
   /** Si la lista no se pudo cargar (al recibir, Nuby no respondió). */
   errorInmuebles?: string | null;
+  /** Contratos nuevos de Nuby cuyo inmueble aún no llega a la plataforma. */
+  pendientes?: ContratoSinInmueble[];
 }
 
 // Catálogos estándares de ítems por sección para Cumbres Inmobiliaria
@@ -40,7 +42,7 @@ const UTIL_ITEMS = ["Cerradura (Llaves)", "Color Paredes", "Entrepaños", "Inter
 const PUNTO_FIJO_ITEMS = ["Color Paredes", "Interruptores", "Paredes", "Pasamanos", "Plafones y/o Rosetas", "Pisos En", "Techos"];
 const JARDIN_ITEMS = ["Color Paredes", "Interruptores", "Paredes", "Plafones y/o Rosetas", "Pisos En", "Rejas", "Rejilla de Piso", "Tomas Eléctricos"];
 
-export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, tipo = 'entregar', errorInmuebles = null }: FormRegisterInventarioProps) {
+export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, tipo = 'entregar', errorInmuebles = null, pendientes = [] }: FormRegisterInventarioProps) {
   const recibir = tipo === 'recibir';
   const [inmuebleId, setInmuebleId] = useState(defaultInmuebleId);
   const [activeTab, setActiveTab] = useState<'datos' | 'comunes' | 'alcobas' | 'cocina' | 'confirmar'>('datos');
@@ -150,11 +152,11 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, t
     });
   };
 
-  // Al recibir, el contrato de Nuby ya trae inquilino, propietario e inicio:
-  // se precargan, pero solo en los campos vacíos, para no pisar lo escrito.
+  // Al recibir, y al entregar un recién arrendado, el contrato de Nuby ya
+  // trae inquilino, propietario e inicio: se precargan, pero solo en los
+  // campos vacíos, para no pisar lo escrito.
   const elegirInmueble = (id: string) => {
     setInmuebleId(id);
-    if (!recibir) return;
     const contrato = inmuebles.find((i) => i.id === id)?.contrato;
     if (!contrato) return;
     setDatosGenerales((prev) => ({
@@ -365,7 +367,7 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, t
             
             <div role="group" aria-label="Tipo de inventario" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '8px', marginBottom: '14px' }}>
               {([
-                { valor: 'entregar', titulo: 'Entregar inmueble', ayuda: 'Se va a arrendar: inmuebles disponibles' },
+                { valor: 'entregar', titulo: 'Entregar inmueble', ayuda: 'Llega un inquilino: disponibles y recién arrendados' },
                 { valor: 'recibir', titulo: 'Recibir inmueble', ayuda: 'El inquilino lo devuelve: contratos activos' },
               ] as const).map((op) => {
                 const activo = tipo === op.valor;
@@ -400,7 +402,7 @@ export default function FormRegisterInventario({ inmuebles, defaultInmuebleId, t
                 {errorInmuebles}
               </p>
             ) : (
-              <SelectorInmueble inmuebles={inmuebles} valor={inmuebleId} onCambio={elegirInmueble} tipo={tipo} />
+              <SelectorInmueble inmuebles={inmuebles} valor={inmuebleId} onCambio={elegirInmueble} tipo={tipo} pendientes={pendientes} />
             )}
           </section>
 

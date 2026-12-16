@@ -3,7 +3,7 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { getCurrentUser } from '@/lib/auth-helpers';
-import { contratosActivos } from '@/lib/contratos-activos';
+import { contratosActivos, empezoHacePoco } from '@/lib/contratos-activos';
 import { revalidatePath } from 'next/cache';
 
 /**
@@ -20,6 +20,11 @@ import { revalidatePath } from 'next/cache';
  * contrato queda asociado al inventario desde el principio. Después el
  * asesor ve el inmueble por la política «Asesores ven los inmuebles de sus
  * inventarios» (migración 2026-12-09).
+ *
+ * ENTREGAR UN RECIÉN ARRENDADO (16 dic 2026): si el contrato ya se firmó en
+ * Nuby, el inmueble está arrendado y el asesor que entrega quizá no lo ve
+ * por la RLS. Llega con contratoId y sigue el mismo camino que el recibo,
+ * con una condición más: ese contrato tiene que haber empezado hace poco.
  */
 export async function registrarInventario(
   inmuebleId: string,
@@ -31,6 +36,8 @@ export async function registrarInventario(
     return { success: false, error: 'El inmueble, el título y los contenidos son obligatorios.' };
   }
   const recibir = opciones.tipo === 'recibir';
+  // Por contrato de Nuby: todo recibo, y la entrega de un recién arrendado.
+  const porContrato = recibir || Boolean(opciones.contratoId);
 
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -39,7 +46,7 @@ export async function registrarInventario(
   let escritor = supabase;
   let contratoRecibo: string | null = null;
 
-  if (recibir) {
+  if (porContrato) {
     const perfil = await getCurrentUser();
     if (!perfil?.profile || !['admin', 'asesor'].includes(perfil.profile.rol)) {
       return { success: false, error: 'No tienes permiso para registrar inventarios.' };
@@ -63,6 +70,9 @@ export async function registrarInventario(
     }
     if (!contrato) {
       return { success: false, error: 'Ese inmueble ya no tiene un contrato activo en Nuby.' };
+    }
+    if (!recibir && (contrato.contratoId !== opciones.contratoId || !empezoHacePoco(contrato.fechaInicio))) {
+      return { success: false, error: 'El contrato de ese inmueble no es reciente: no se puede registrar como entrega.' };
     }
     contratoRecibo = contrato.contratoId || opciones.contratoId || null;
   }
@@ -130,11 +140,11 @@ export async function registrarInventario(
           estado: 'pendiente'
         }
     ];
-    // Al recibir, el contrato ya viene de Nuby y no se firma uno nuevo: solo
-    // queda la tarea de firmar el inventario.
+    // Si el contrato ya viene de Nuby (recibo o recién arrendado) no se firma
+    // ni se asocia uno nuevo: solo queda la tarea de firmar el inventario.
     const { error: taskErr } = await supabase
       .from('tareas')
-      .insert(recibir ? tareas.filter((t) => t.titulo === 'Firmar inventario') : tareas);
+      .insert(porContrato ? tareas.filter((t) => t.titulo === 'Firmar inventario') : tareas);
 
     if (taskErr) {
       console.error('[Biometrics] Error crítico al insertar tareas del inventario:', taskErr.message);

@@ -22,6 +22,8 @@ export interface ContratoActivo {
   propietario: string | null;
   fechaInicio: string | null;
   fechaFin: string | null;
+  /** La dirección del inmueble como la escribe Nuby en el contrato, sin el código delante. */
+  direccion: string | null;
 }
 
 const VIGENCIA_MS = 10 * 60 * 1000;
@@ -67,9 +69,26 @@ export async function contratosActivos(): Promise<ContratoActivo[]> {
       propietario: nombresDePersonas(c.propietario),
       fechaInicio: texto(c.fecha_inicio),
       fechaFin: texto(c.fecha_fin),
+      direccion: texto(String(c.propiedad ?? '').replace(/^\s*\d+\s*-\s*/, '')),
     });
   }
 
   enMemoria = { hasta: Date.now() + VIGENCIA_MS, contratos };
   return contratos;
+}
+
+/**
+ * ¿El contrato empezó hace poco (o empieza pronto)? Son los que todavía
+ * pueden estar esperando el inventario de ENTREGA: en Nuby el contrato se
+ * firma antes de entregar, y desde ese momento el inmueble queda arrendado y
+ * ya no está entre los disponibles (16 dic 2026).
+ */
+export const DIAS_ENTREGA_RECIENTE = 30;
+
+export function empezoHacePoco(fechaInicio: string | null, hoy = new Date()): boolean {
+  const m = (fechaInicio || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return false;
+  const inicio = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const dias = (Date.UTC(hoy.getUTCFullYear(), hoy.getUTCMonth(), hoy.getUTCDate()) - inicio) / 86_400_000;
+  return dias >= -DIAS_ENTREGA_RECIENTE && dias <= DIAS_ENTREGA_RECIENTE;
 }
