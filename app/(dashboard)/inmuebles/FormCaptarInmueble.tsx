@@ -5,6 +5,7 @@ import { enviarCaptacionWebhook } from '@/app/actions/webhook-n8n';
 import { createClient } from '@/lib/supabase/client';
 import { BARRIOS_POR_MUNICIPIO } from '@/lib/captacion/barrios';
 import { ASESORES } from '@/lib/captacion/asesores';
+import { comprimirImagen } from '@/lib/comprimir-imagen';
 import { 
   Building2, 
   MapPin, 
@@ -33,6 +34,8 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
   const [fileError, setFileError] = useState<string | null>(null);
   const [status, setStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
+  // Mensaje mientras se comprimen las fotos recién elegidas (null = no se está comprimiendo).
+  const [comprimiendo, setComprimiendo] = useState<string | null>(null);
   // Municipio y Barrio son controlados: Barrio es un desplegable dependiente de Municipio.
   const [municipio, setMunicipio] = useState('');
   const [barrioId, setBarrioId] = useState('');
@@ -49,9 +52,12 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
   // El navegador dispara un «invalid» por cada campo vacío: solo se atiende el primero.
   const invalidoAtendido = useRef(false);
 
-  // Límites de tamaño
+  // Límites de tamaño. Se miden DESPUÉS de comprimir: el bucket `captaciones`
+  // acepta 5 MB por archivo, y el total es lo que n8n descarga por captación.
+  // La foto original (antes de comprimir) puede pesar hasta MAX_ORIGINAL_MB.
   const MAX_FILE_SIZE_MB = 5;
   const MAX_TOTAL_SIZE_MB = 25;
+  const MAX_ORIGINAL_MB = 50;
 
   // Manejar drag & drop
   const [dragActive, setDragActive] = useState(false);
@@ -73,40 +79,60 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
     setFileError(null);
 
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      addFiles(Array.from(e.dataTransfer.files));
+      void addFiles(Array.from(e.dataTransfer.files));
     }
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     setFileError(null);
     if (e.target.files && e.target.files.length > 0) {
-      addFiles(Array.from(e.target.files));
+      void addFiles(Array.from(e.target.files));
     }
+    // Permite volver a elegir las mismas fotos después de quitarlas.
+    e.target.value = '';
   };
 
-  const addFiles = (newFiles: File[]) => {
-    const validImageTypes = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg'];
-    const filteredFiles: File[] = [];
+  const addFiles = async (newFiles: File[]) => {
+    // HEIC/HEIF: el navegador del iPhone suele entregarlas ya como JPEG; si no,
+    // la compresión las convierte. Lo que no se pueda convertir se rechaza abajo.
+    const tiposEntrada = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg', 'image/heic', 'image/heif'];
+    const tiposBucket = ['image/jpeg', 'image/png', 'image/webp', 'image/jpg'];
 
     for (const file of newFiles) {
-      if (!validImageTypes.includes(file.type)) {
+      if (!tiposEntrada.includes(file.type)) {
         setFileError(`El archivo "${file.name}" no es una imagen válida (JPG, PNG, WEBP).`);
         return;
       }
-      
-      const fileSizeBytes = file.size;
-      if (fileSizeBytes > MAX_FILE_SIZE_MB * 1024 * 1024) {
-        setFileError(`La foto "${file.name}" supera el límite de ${MAX_FILE_SIZE_MB}MB.`);
+      if (file.size > MAX_ORIGINAL_MB * 1024 * 1024) {
+        setFileError(`La foto "${file.name}" es demasiado pesada (más de ${MAX_ORIGINAL_MB}MB).`);
         return;
       }
+    }
 
-      filteredFiles.push(file);
+    // Una a la vez (Safari en el iPhone se cae si decodifica varias juntas).
+    const comprimidas: File[] = [];
+    try {
+      for (let i = 0; i < newFiles.length; i++) {
+        setComprimiendo(`Optimizando foto ${i + 1} de ${newFiles.length}...`);
+        const foto = await comprimirImagen(newFiles[i]);
+        if (!tiposBucket.includes(foto.type)) {
+          setFileError(`No se pudo convertir "${newFiles[i].name}". Tómala o expórtala como JPG.`);
+          return;
+        }
+        if (foto.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+          setFileError(`La foto "${newFiles[i].name}" supera el límite de ${MAX_FILE_SIZE_MB}MB aun comprimida.`);
+          return;
+        }
+        comprimidas.push(foto);
+      }
+    } finally {
+      setComprimiendo(null);
     }
 
     setFiles(prev => {
-      const merged = [...prev, ...filteredFiles];
+      const merged = [...prev, ...comprimidas];
       const totalSize = merged.reduce((acc, f) => acc + f.size, 0);
-      
+
       if (totalSize > MAX_TOTAL_SIZE_MB * 1024 * 1024) {
         setFileError(`El peso total de las imágenes (${(totalSize / (1024 * 1024)).toFixed(2)}MB) supera el límite de ${MAX_TOTAL_SIZE_MB}MB.`);
         return prev;
@@ -823,8 +849,13 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
                 Arrastra tus imágenes aquí o haz clic para buscarlas
               </p>
               <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.25rem', marginBottom: 0 }}>
-                Formatos válidos: JPG, PNG, WEBP. Límite: {MAX_FILE_SIZE_MB}MB por foto, {MAX_TOTAL_SIZE_MB}MB total.
+                Formatos válidos: JPG, PNG, WEBP. Las fotos se optimizan solas al cargarlas ({MAX_TOTAL_SIZE_MB}MB en total).
               </p>
+              {comprimiendo && (
+                <p style={{ fontSize: '0.82rem', color: 'var(--primary)', fontWeight: 600, marginTop: '0.5rem', marginBottom: 0 }}>
+                  {comprimiendo}
+                </p>
+              )}
               <input 
                 ref={fileInputRef}
                 type="file" 
@@ -881,10 +912,10 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
 
               <button 
                 type="submit" 
-                disabled={isPending || files.length === 0} 
+                disabled={isPending || files.length === 0 || comprimiendo !== null} 
                 style={{
                   ...styles.submitBtn,
-                  ...((isPending || files.length === 0) ? styles.submitBtnDisabled : {})
+                  ...((isPending || files.length === 0 || comprimiendo !== null) ? styles.submitBtnDisabled : {})
                 }}
               >
                 {isPending ? (
