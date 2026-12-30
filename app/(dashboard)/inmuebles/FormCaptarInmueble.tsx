@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useTransition } from 'react';
-import { enviarCaptacionWebhook } from '@/app/actions/webhook-n8n';
+import { registrarCaptacion } from '@/app/actions/captacion';
 import { createClient } from '@/lib/supabase/client';
 import { BARRIOS_POR_MUNICIPIO } from '@/lib/captacion/barrios';
 import { ASESORES } from '@/lib/captacion/asesores';
@@ -32,7 +32,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
   const [activeTab, setActiveTab] = useState<TabType>('general');
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
-  const [status, setStatus] = useState<{ success: boolean; message: string } | null>(null);
+  const [status, setStatus] = useState<{ success: boolean; message: string; advertencia?: boolean } | null>(null);
   const [uploadMsg, setUploadMsg] = useState<string | null>(null);
   // Mensaje mientras se comprimen las fotos recién elegidas (null = no se está comprimiendo).
   const [comprimiendo, setComprimiendo] = useState<string | null>(null);
@@ -53,7 +53,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
   const invalidoAtendido = useRef(false);
 
   // Límites de tamaño. Se miden DESPUÉS de comprimir: el bucket `captaciones`
-  // acepta 5 MB por archivo, y el total es lo que n8n descarga por captación.
+  // acepta 5 MB por archivo, y el total es lo que Nuby descarga por captación.
   // La foto original (antes de comprimir) puede pesar hasta MAX_ORIGINAL_MB.
   const MAX_FILE_SIZE_MB = 5;
   const MAX_TOTAL_SIZE_MB = 25;
@@ -190,15 +190,15 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
           totalBytes += file.size;
         }
 
-        // 2. Enviar SOLO las URLs (sin binarios) al server action → n8n.
+        // 2. Enviar SOLO las URLs (sin binarios) al server action, que crea el inmueble en Nuby.
         formData.append('Fotos_URLs', JSON.stringify(urls));
         formData.append('Fotos_size_bytes', String(totalBytes));
-        setUploadMsg('Enviando captación...');
+        setUploadMsg('Creando el inmueble en Nuby...');
 
-        const result = await enviarCaptacionWebhook(null, formData);
+        const result = await registrarCaptacion(null, formData);
 
         if (result.success) {
-          setStatus({ success: true, message: result.message });
+          setStatus({ success: true, message: result.message, advertencia: result.advertencia });
           setFiles([]);
           formRef.current?.reset();
           setMunicipio('');
@@ -375,12 +375,13 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
         <div 
           style={{
             ...styles.alertBanner,
-            backgroundColor: status.success ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
-            borderColor: status.success ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
-            color: status.success ? 'rgb(16, 185, 129)' : 'rgb(239, 68, 68)'
+            // Ámbar: el registro quedó guardado, pero Nuby no lo aceptó (no hay que reenviarlo).
+            backgroundColor: status.advertencia ? 'rgba(245, 158, 11, 0.08)' : status.success ? 'rgba(16, 185, 129, 0.08)' : 'rgba(239, 68, 68, 0.08)',
+            borderColor: status.advertencia ? 'rgba(245, 158, 11, 0.2)' : status.success ? 'rgba(16, 185, 129, 0.2)' : 'rgba(239, 68, 68, 0.2)',
+            color: status.advertencia ? 'rgb(180, 83, 9)' : status.success ? 'rgb(16, 185, 129)' : 'rgb(239, 68, 68)'
           }}
         >
-          {status.success ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
+          {status.success && !status.advertencia ? <CheckCircle2 size={18} /> : <AlertTriangle size={18} />}
           <span style={{ fontSize: '0.88rem', fontWeight: '500' }}>{status.message}</span>
         </div>
       )}
@@ -482,7 +483,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
                     <option key={b.id} value={b.id}>{b.barrio}</option>
                   ))}
                 </select>
-                {/* El nombre del barrio se sigue enviando como `Barrio` (hoja/doc/post de n8n) */}
+                {/* El nombre del barrio se sigue enviando como `Barrio` (para la ficha y el texto de publicación) */}
                 <input type="hidden" name="Barrio" value={barrioNombre} />
               </div>
 
@@ -543,7 +544,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
                   </div>
                 )}
 
-                {/* Lo que realmente viaja al POST de n8n */}
+                {/* Lo que realmente viaja al servidor */}
                 <input type="hidden" name="Unidad" value={unidadValue} />
                 <input type="hidden" name="Unidad Cerrada" value={unidadCerradaValue} />
               </div>
@@ -584,7 +585,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
                     <option key={a.id} value={a.id}>{a.nombre}</option>
                   ))}
                 </select>
-                {/* El nombre del asesor se sigue enviando como `Asesor` (hoja/doc/post de n8n) */}
+                {/* El nombre del asesor se sigue enviando como `Asesor` (para la ficha) */}
                 <input type="hidden" name="Asesor" value={asesorNombre} />
               </div>
             </div>

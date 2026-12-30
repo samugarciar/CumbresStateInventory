@@ -27,7 +27,7 @@ Una sola aplicación web (multi-tenant por inmobiliaria) que reemplaza una opera
 
 - **Frontend:** Next.js App Router — Server Components + islas cliente, Server Actions (`'use server'`) para procesar formularios y llamar APIs externas sin exponer secretos.
 - **Backend:** Supabase (PostgreSQL con RLS, Auth, Storage, PostgREST). Reglas de negocio en funciones SQL `SECURITY DEFINER`.
-- **Automatización:** n8n (self-hosted) para flujos de salida (captación → Drive/Docs/Facebook + creación en el ERP, confirmación de citas hacia el CRM Kommo) y como **activador** del agente comercial.
+- **Automatización:** la captación crea el inmueble en Nuby directamente desde la plataforma (dic 2026; antes pasaba por un flujo de n8n que además armaba una carpeta en Drive). De n8n solo queda el reenvío de los correos de alerta de los portales al agente de captaciones, que pasa a un guion de Google Apps Script (`herramientas/alertas-portales/`).
 - **IA:** grafos LangGraph que corren **dentro del repo** (no en n8n), con modelos de OpenAI y Anthropic.
 
 ---
@@ -41,7 +41,7 @@ Todos los módulos están **en producción** salvo donde se indique.
 | **Dashboard** | `/dashboard` | Resumen operativo; widget de aprobaciones para admins. |
 | **Inmuebles** | `/inmuebles` | Catálogo estilo *feed* (la foto manda). Filtros por tipo/transacción/estado/asesor. Panel "Gestionar" (estado, asesor, unidad, ofertar, empalme). |
 | **Sync ERP** | `/inmuebles/sync` | Importa/actualiza el catálogo desde ArrendaSoft/Nuby; reconcilia bajas (inactivos), agrupa por unidad (URB./CONJ./EDIF.), enlaza asesores. |
-| **Captación** | `/inmuebles?action=captar` | Formulario que registra una propiedad: sube las fotos a Storage y dispara el webhook n8n. Barrio/Municipio/Asesor son selectores que envían el **id del ERP**. |
+| **Captación** | `/inmuebles?action=captar` | Formulario que registra una propiedad: sube las fotos a Storage y crea el inmueble en Nuby (`app/actions/captacion.ts`). Barrio/Municipio/Asesor son selectores que envían el **id del ERP**. El historial (`?action=logs`) muestra si quedó en Nuby, la ficha, el texto para publicar y las fotos; administración puede reintentar lo que no subió. |
 | **Captaciones (CRM)** | `/captaciones` | Bandeja de prospectos de dueño directo (FSBO) que alimenta el agente de captaciones. |
 | **Inventarios** | `/inventarios` | Ficha técnica del inmueble e inventario de entrega/recibo, con impresión. |
 | **Agenda** | `/agenda` | Franjas horarias de disponibilidad por asesor. |
@@ -121,7 +121,7 @@ El proyecto empezó como un MVP y fue endureciéndose hacia patrones deliberados
 - **Firma digital: de ZapSign a in-app.** Se eliminó ZapSign por completo y se construyó un **sistema biométrico propio** (firma manuscrita, foto facial, escaneo de cédula) con URLs firmadas desde Server Actions.
 - **Soberanía local del estado.** Se introdujo `estado_override` para que la app pueda **ofertar** un inmueble ocupado o marcarlo en **empalme** sin que el sync del ERP pise esa decisión (ver abajo).
 - **Fotos de captación: fuera de la función serverless.** El formulario subía las fotos por el Server Action y chocaba con el tope de ~4.5 MB de Vercel → ahora el navegador las sube **directo a Supabase Storage** y al webhook solo viajan las URLs.
-- **Datos que viajan por id, no por nombre.** Barrio, Municipio y Asesor en la captación se volvieron selectores que envían el **id del ERP** (`Barrio_id`, `Asesor_id`), para que n8n asigne en Nuby sin emparejar por texto.
+- **Datos que viajan por id, no por nombre.** Barrio, Municipio y Asesor en la captación se volvieron selectores que envían el **id del ERP** (`Barrio_id`, `Asesor_id`), para asignarlos en Nuby sin emparejar por texto.
 - **Escrituras controladas por rol.** Donde la RLS es restrictiva (p. ej. asesores con solo lectura sobre citas), las escrituras van por RPCs `SECURITY DEFINER` con verificación de dueño, en vez de abrir políticas de UPDATE amplias.
 
 ---
@@ -152,7 +152,7 @@ app/
     agentes/captaciones/          → intake por correo y por lote (bookmarklet)
     inteligencia/                 → chat BI (streaming NDJSON)
     integraciones/mercadolibre/   → OAuth de Mercado Libre
-  actions/              → Server Actions (inmuebles, agenda, webhook-n8n, sync-nuby, biometria, solicitudes, agentes…)
+  actions/              → Server Actions (inmuebles, agenda, captacion, sync-nuby, biometria, solicitudes, agentes…)
 lib/
   agente-comercial/     → grafo, tools, prompt (DB), costos del agente de WhatsApp
   agente-captaciones/   → grafo de prospectos + fuentes (Mercado Libre, FB)
@@ -186,7 +186,7 @@ Abre [http://localhost:3000](http://localhost:3000).
 | Supabase | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` |
 | ERP Nuby | `NUBY_API_INSTANCIA` (`invosadia.nuby.one` desde el 9 dic 2026), `NUBY_CLIENT_ID`, `NUBY_CLIENT_SECRET` |
 | IA | `OPENAI_API_KEY`, `BI_MODEL` (opcional), `AGENTE_COMERCIAL_MODELO*` (opcional) |
-| n8n | `N8N_WEBHOOK_URL` (captación), `N8N_AGENTE_COMERCIAL_TOKEN`, `N8N_APERTURA_VEREDICTO_*` |
+| n8n (histórico) | `N8N_AGENTE_COMERCIAL_TOKEN` (hoy solo nombra el encabezado de la ruta interna del agente). `N8N_WEBHOOK_URL` ya no se usa: la captación habla con Nuby con `NUBY_CLIENT_ID` / `NUBY_CLIENT_SECRET`. |
 | Mercado Libre | `ML_CLIENT_ID`, `ML_CLIENT_SECRET` |
 | Otros | `GOOGLE_MAPS_API_KEY`, `CUMBRES_INMOBILIARIA_ID`, `LANGSMITH_*` (traza), `PDFSHIFT_API_KEY` |
 

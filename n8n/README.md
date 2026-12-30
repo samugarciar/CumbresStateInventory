@@ -1,5 +1,9 @@
 # n8n — Alertas de portales → Agente de captaciones
 
+> **Dic 2026 — en retiro.** El servidor de n8n se va a apagar. El reemplazo de este flujo es un guion de
+> Google Apps Script que hace lo mismo sin servidor: [`herramientas/alertas-portales/`](../herramientas/alertas-portales/LEEME.md).
+> Lo de abajo queda como referencia hasta que el flujo de n8n se desactive.
+
 Flujo de **descubrimiento desatendido**: los portales inmobiliarios envían por correo
 los anuncios nuevos de una búsqueda guardada; n8n reenvía ese correo **crudo** a la
 app, y la app extrae los anuncios, los califica y los deja en `/captaciones`.

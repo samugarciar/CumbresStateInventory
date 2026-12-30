@@ -18,6 +18,11 @@ import {
   History
 } from 'lucide-react';
 
+// «Subir inmueble» crea la propiedad en Nuby dentro del server action, y Nuby
+// descarga y procesa las fotos antes de responder: puede tardar más que el
+// límite por defecto de una función.
+export const maxDuration = 300;
+
 interface InmueblesPageProps {
   searchParams: Promise<{
     action?: string;
@@ -73,7 +78,7 @@ export default async function InmueblesPage({ searchParams }: InmueblesPageProps
     ).sort((a, b) => a.localeCompare(b, 'es'));
   }
 
-  // 1. Renderizar Vista de Registro / Captación de Inmueble (se envía al flujo de n8n)
+  // 1. Renderizar Vista de Registro / Captación de Inmueble (se crea en Nuby desde el servidor)
   if (isCaptarAction) {
     return (
       <div style={styles.container} className="animate-fade-in">
@@ -118,12 +123,12 @@ export default async function InmueblesPage({ searchParams }: InmueblesPageProps
           </Link>
           <h1 style={styles.title}>Historial de registros</h1>
           <p style={styles.subtitle}>
-            Cada inmueble registrado desde la plataforma: cuándo se envió, cuántas fotos llevaba y si llegó bien.
+            Cada inmueble registrado desde la plataforma: si quedó creado en Nuby, su ficha, el texto para publicarlo y sus fotos.
           </p>
         </header>
 
         <div className="glass-container" style={{ ...styles.formCard, maxWidth: '1000px' }}>
-          <LogsWebhookTable logs={logs || []} />
+          <LogsWebhookTable logs={logs || []} isAdmin={isAdmin} />
         </div>
       </div>
     );

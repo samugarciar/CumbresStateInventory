@@ -1,17 +1,24 @@
 'use client';
 
-import React, { useState } from 'react';
-import { 
-  CheckCircle2, 
-  XCircle, 
-  Loader2, 
-  HelpCircle, 
-  Calendar, 
-  Image, 
-  User, 
+import React, { useMemo, useState, useTransition } from 'react';
+import {
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  Calendar,
+  Image as ImageIcon,
+  User,
   FileText,
-  AlertCircle
+  AlertCircle,
+  Copy,
+  Check,
+  RefreshCw,
+  ChevronDown,
+  ChevronUp,
+  History,
 } from 'lucide-react';
+import { reintentarCaptacionEnNuby, type EstadoNuby } from '@/app/actions/captacion';
+import { leerCamposCaptacion, textoFicha, textoPublicacion } from '@/lib/captacion/ficha';
 
 interface WebhookLog {
   id: string;
@@ -23,184 +30,319 @@ interface WebhookLog {
   files_count: number;
   files_size_bytes: number;
   created_at: string;
-  payload: Record<string, any>;
+  payload: Record<string, unknown> | null;
 }
 
 interface LogsWebhookTableProps {
   logs: WebhookLog[];
+  isAdmin: boolean;
 }
 
-export default function LogsWebhookTable({ logs }: LogsWebhookTableProps) {
-  const [selectedError, setSelectedError] = useState<string | null>(null);
-  const [expandedPayloadId, setExpandedPayloadId] = useState<string | null>(null);
+// Hasta dic 2026 los registros salían por un flujo de n8n y la plataforma nunca
+// supo si llegaban a Nuby. Ese flujo dejó de funcionar el 9 dic 2026 (Nuby cambió
+// de dominio): lo registrado desde entonces sin respuesta de Nuby no se creó.
+const FLUJO_ANTERIOR_ROTO_DESDE = Date.parse('2026-12-09T05:00:00Z'); // 9 dic, medianoche en Bogotá
 
-  // Formatear pesos
-  const formatBytes = (bytes: number) => {
-    if (bytes === 0) return '0 Bytes';
-    const k = 1024;
-    const dm = 2;
-    const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+type Situacion =
+  | { tipo: 'creado'; codigo: number; advertencias: string[] }
+  | { tipo: 'sin_crear'; motivo: string; duplicada: boolean }
+  | { tipo: 'anterior' };
+
+function situacionDe(log: WebhookLog): Situacion {
+  const nuby = (log.payload?._nuby ?? null) as Partial<EstadoNuby> | null;
+  if (nuby?.codigo) {
+    return { tipo: 'creado', codigo: nuby.codigo, advertencias: nuby.advertencias ?? [] };
+  }
+  if (nuby) {
+    return { tipo: 'sin_crear', motivo: nuby.error || 'Nuby no lo aceptó.', duplicada: Boolean(nuby.duplicada) };
+  }
+  if (log.estado === 'fallido') {
+    return { tipo: 'sin_crear', motivo: log.error_detalles || 'El envío falló.', duplicada: false };
+  }
+  if (Date.parse(log.created_at) >= FLUJO_ANTERIOR_ROTO_DESDE) {
+    return {
+      tipo: 'sin_crear',
+      motivo: 'Este registro no llegó a Nuby: la automatización anterior dejó de funcionar el 9 de diciembre de 2026.',
+      duplicada: false,
+    };
+  }
+  return { tipo: 'anterior' };
+}
+
+const fecha = (iso: string) =>
+  new Date(iso).toLocaleString('es-CO', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+function EtiquetaEstado({ situacion }: { situacion: Situacion }) {
+  if (situacion.tipo === 'creado') {
+    return (
+      <span className="badge badge-success" style={styles.statusBadge}>
+        <CheckCircle2 size={10} style={{ marginRight: 3 }} />
+        En Nuby · {situacion.codigo}
+      </span>
+    );
+  }
+  if (situacion.tipo === 'sin_crear') {
+    return (
+      <span className="badge badge-danger" style={styles.statusBadge} title={situacion.motivo}>
+        <XCircle size={10} style={{ marginRight: 3 }} />
+        {situacion.duplicada ? 'Dirección repetida' : 'No subió a Nuby'}
+      </span>
+    );
+  }
+  return (
+    <span className="badge badge-info" style={styles.statusBadge} title="Se registró con la automatización anterior; búscalo en Nuby por su dirección.">
+      <History size={10} style={{ marginRight: 3 }} />
+      Registro anterior
+    </span>
+  );
+}
+
+function BotonCopiar({ texto }: { texto: string }) {
+  const [copiado, setCopiado] = useState(false);
+  return (
+    <button
+      type="button"
+      style={styles.botonMenor}
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(texto);
+          setCopiado(true);
+          setTimeout(() => setCopiado(false), 2000);
+        } catch {
+          setCopiado(false);
+        }
+      }}
+    >
+      {copiado ? <Check size={12} /> : <Copy size={12} />}
+      {copiado ? 'Copiado' : 'Copiar'}
+    </button>
+  );
+}
+
+function Ficha({ log, situacion, isAdmin }: { log: WebhookLog; situacion: Situacion; isAdmin: boolean }) {
+  const [pendiente, iniciar] = useTransition();
+  const [respuesta, setRespuesta] = useState<{ ok: boolean; texto: string } | null>(null);
+
+  const { publicacion, ficha, fotos } = useMemo(() => {
+    const payload = log.payload || {};
+    const campos = leerCamposCaptacion((llave) => payload[llave]);
+    return {
+      publicacion: textoPublicacion(campos, situacion.tipo === 'creado' ? situacion.codigo : null),
+      ficha: textoFicha(campos),
+      fotos: campos.fotos,
+    };
+  }, [log.payload, situacion]);
+
+  const reintentar = () => {
+    setRespuesta(null);
+    iniciar(async () => {
+      const r = await reintentarCaptacionEnNuby(log.id);
+      setRespuesta({ ok: r.success, texto: r.message });
+    });
   };
+
+  return (
+    <div style={styles.ficha} className="animate-fade-in">
+      {situacion.tipo === 'sin_crear' && (
+        <div style={styles.avisoFalla}>
+          <AlertCircle size={16} color="rgb(239, 68, 68)" style={{ flexShrink: 0, marginTop: 2 }} />
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <p style={styles.avisoTitulo}>
+              {situacion.duplicada ? 'Nuby ya tiene un inmueble con esta dirección' : 'Este inmueble no quedó creado en Nuby'}
+            </p>
+            <p style={styles.avisoTexto}>
+              {situacion.duplicada
+                ? 'Nuby no crea dos inmuebles con la misma dirección en un municipio. Si es el mismo inmueble, ya está en Nuby; si es otro, créalo a mano allá con esta ficha.'
+                : situacion.motivo}
+            </p>
+            {isAdmin && (
+              <button type="button" style={styles.botonReintentar} onClick={reintentar} disabled={pendiente}>
+                {pendiente ? <Loader2 size={13} className="spin-anim" /> : <RefreshCw size={13} />}
+                {pendiente ? 'Creando en Nuby…' : situacion.duplicada ? 'Volver a intentar' : 'Crear en Nuby ahora'}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {situacion.tipo === 'creado' && situacion.advertencias.length > 0 && (
+        <div style={styles.avisoSuave}>
+          <p style={{ ...styles.avisoTitulo, color: 'rgb(180, 83, 9)' }}>Nuby lo creó, con estas observaciones:</p>
+          <ul style={styles.listaAvisos}>
+            {situacion.advertencias.map((a, i) => (
+              <li key={i}>{a}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {respuesta && (
+        <p style={{ ...styles.respuesta, color: respuesta.ok ? 'var(--success)' : 'var(--danger)' }} role="status">
+          {respuesta.texto}
+        </p>
+      )}
+
+      <div style={styles.fichaColumnas}>
+        <section style={styles.bloque}>
+          <div style={styles.bloqueCabecera}>
+            <h4 style={styles.bloqueTitulo}>Texto para publicar</h4>
+            <BotonCopiar texto={publicacion} />
+          </div>
+          <pre style={styles.textoPlano}>{publicacion}</pre>
+        </section>
+
+        <section style={styles.bloque}>
+          <div style={styles.bloqueCabecera}>
+            <h4 style={styles.bloqueTitulo}>Ficha interna</h4>
+            <BotonCopiar texto={ficha} />
+          </div>
+          <pre style={styles.textoPlano}>{ficha}</pre>
+        </section>
+      </div>
+
+      <section style={styles.bloque}>
+        <div style={styles.bloqueCabecera}>
+          <h4 style={styles.bloqueTitulo}>Fotos ({fotos.length})</h4>
+          <span style={styles.ayuda}>Toca una foto para abrirla en grande y guardarla.</span>
+        </div>
+        {fotos.length === 0 ? (
+          <p style={styles.ayuda}>Este registro no conserva las direcciones de sus fotos.</p>
+        ) : (
+          <div style={styles.galeria}>
+            {fotos.map((url, i) => (
+              <a key={url} href={url} target="_blank" rel="noreferrer" style={styles.miniatura} title={`Foto ${i + 1}`}>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={url} alt={`Foto ${i + 1} de ${log.titulo_captacion}`} loading="lazy" style={styles.miniaturaImg} />
+              </a>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+export default function LogsWebhookTable({ logs, isAdmin }: LogsWebhookTableProps) {
+  const [abierto, setAbierto] = useState<string | null>(null);
+  const alternar = (id: string) => setAbierto((prev) => (prev === id ? null : id));
+
+  const sinCrear = logs.filter((l) => situacionDe(l).tipo === 'sin_crear').length;
 
   return (
     <div style={styles.tableContainer}>
       <header style={styles.tableHeader}>
-        <h3 style={styles.tableTitle}>Historial de Disparos Webhook (Traceability logs)</h3>
+        <h3 style={styles.tableTitle}>Inmuebles registrados</h3>
         <p style={styles.tableSub}>
-          Auditoría de envíos, volumen de carga, errores de comunicación e integración con el flujo n8n.
+          Abre un registro para ver su ficha, copiar el texto de publicación y descargar las fotos.
         </p>
       </header>
 
-      {selectedError && (
-        <div style={styles.errorBanner} className="animate-fade-in">
-          <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-            <AlertCircle size={18} color="rgb(239, 68, 68)" style={{ flexShrink: 0, marginTop: '0.1rem' }} />
-            <div>
-              <h4 style={styles.errorTitle}>Detalles de la Falla del Webhook</h4>
-              <p style={styles.errorText}>{selectedError}</p>
-            </div>
-          </div>
-          <button 
-            type="button" 
-            onClick={() => setSelectedError(null)} 
-            style={styles.closeErrorBtn}
-          >
-            Entendido
-          </button>
+      {sinCrear > 0 && (
+        <div style={styles.avisoFalla} role="status">
+          <AlertCircle size={16} color="rgb(239, 68, 68)" style={{ flexShrink: 0, marginTop: 2 }} />
+          <p style={{ ...styles.avisoTexto, margin: 0 }}>
+            {sinCrear === 1 ? 'Hay 1 registro que no quedó creado en Nuby.' : `Hay ${sinCrear} registros que no quedaron creados en Nuby.`}{' '}
+            {isAdmin ? 'Ábrelos para crearlos desde aquí.' : 'Administración ya los puede ver y crear.'}
+          </p>
         </div>
       )}
 
       {logs.length === 0 ? (
         <div style={styles.emptyLogs} className="glass-card">
           <AlertCircle size={36} color="var(--text-muted)" />
-          <p style={{ marginTop: '0.75rem', fontWeight: 600, margin: 0 }}>No hay envíos registrados.</p>
+          <p style={{ marginTop: '0.75rem', fontWeight: 600, margin: 0 }}>Todavía no hay inmuebles registrados.</p>
           <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem', marginBottom: 0 }}>
-            Los envíos realizados mediante el botón "Captar Propiedad" aparecerán aquí con sus métricas.
+            Lo que se registre con «Registrar inmueble» aparece aquí.
           </p>
         </div>
       ) : (
         <>
-          {/* VISTA DE ESCRITORIO (Tradicional) */}
+          {/* VISTA DE ESCRITORIO */}
           <div style={styles.responsiveTableWrapper} className="desktop-only">
             <table style={styles.table}>
               <thead>
                 <tr style={styles.thRow}>
-                  <th style={{ ...styles.th, width: '22%' }}>Título Captación</th>
-                  <th style={{ ...styles.th, width: '15%' }}>Asesor</th>
+                  <th style={{ ...styles.th, width: '26%' }}>Título</th>
+                  <th style={{ ...styles.th, width: '13%' }}>Asesor</th>
                   <th style={{ ...styles.th, width: '13%' }}>Precio (COP)</th>
-                  <th style={{ ...styles.th, width: '10%' }}>Fotos</th>
-                  <th style={{ ...styles.th, width: '12%' }}>Peso Total</th>
-                  <th style={{ ...styles.th, width: '13%' }}>Estado</th>
-                  <th style={{ ...styles.th, width: '15%', textAlign: 'right' }}>Fecha Envió</th>
+                  <th style={{ ...styles.th, width: '8%' }}>Fotos</th>
+                  <th style={{ ...styles.th, width: '17%' }}>Estado</th>
+                  <th style={{ ...styles.th, width: '14%' }}>Fecha</th>
+                  <th style={{ ...styles.th, width: '9%', textAlign: 'right' }}>Ficha</th>
                 </tr>
               </thead>
               <tbody>
                 {logs.map((log) => {
-                  const dateStr = new Date(log.created_at).toLocaleString('es-CO', {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit'
-                  });
-
+                  const situacion = situacionDe(log);
+                  const estaAbierto = abierto === log.id;
                   return (
-                    <tr key={log.id} style={styles.tr}>
-                      <td style={styles.td} title={log.titulo_captacion}>
-                        <span style={styles.captacionTitle}>{log.titulo_captacion}</span>
-                      </td>
-                      <td style={styles.td}>
-                        <div style={styles.rowFlex}>
-                          <User size={12} color="var(--text-secondary)" />
-                          <span>{log.asesor_nombre}</span>
-                        </div>
-                      </td>
-                      <td style={styles.td}>
-                        <span style={styles.priceVal}>
-                          ${Number(log.precio).toLocaleString('es-CO')}
-                        </span>
-                      </td>
-                      <td style={styles.td}>
-                        <div style={styles.rowFlex}>
-                          <Image size={12} color="var(--primary)" />
-                          <strong>{log.files_count}</strong>
-                        </div>
-                      </td>
-                      <td style={{ ...styles.td, fontFamily: 'monospace', fontSize: '0.78rem' }}>
-                        {formatBytes(log.files_size_bytes)}
-                      </td>
-                      <td style={styles.td}>
-                        {log.estado === 'enviando' && (
-                          <span className="badge badge-warning" style={styles.statusBadge}>
-                            <Loader2 size={10} className="spin-anim" style={{ marginRight: 3 }} />
-                            Enviando
-                          </span>
-                        )}
-                        {log.estado === 'exito' && (
-                          <span className="badge badge-success" style={styles.statusBadge}>
-                            <CheckCircle2 size={10} style={{ marginRight: 3 }} />
-                            Éxito
-                          </span>
-                        )}
-                        {log.estado === 'fallido' && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                            <span 
-                              onClick={() => setSelectedError(log.error_detalles || 'Error de timeout o conexión desconocido.')}
-                              className="badge badge-danger" 
-                              style={{ ...styles.statusBadge, cursor: 'pointer' }}
-                              title="Haz clic para ver el error"
-                            >
-                              <XCircle size={10} style={{ marginRight: 3 }} />
-                              Falló
-                            </span>
-                            <button 
-                              type="button"
-                              onClick={() => setSelectedError(log.error_detalles || 'Error desconocido.')}
-                              style={styles.helpBtn}
-                              title="Ver detalles de la falla"
-                            >
-                              <HelpCircle size={12} />
-                            </button>
+                    <React.Fragment key={log.id}>
+                      <tr style={styles.tr}>
+                        <td style={styles.td} title={log.titulo_captacion}>
+                          <span style={styles.captacionTitle}>{log.titulo_captacion}</span>
+                        </td>
+                        <td style={styles.td}>
+                          <div style={styles.rowFlex}>
+                            <User size={12} color="var(--text-secondary)" />
+                            <span>{log.asesor_nombre}</span>
                           </div>
-                        )}
-                      </td>
-                      <td style={{ ...styles.td, textAlign: 'right', fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
-                          <Calendar size={12} color="var(--text-muted)" />
-                          <span>{dateStr}</span>
-                        </div>
-                      </td>
-                    </tr>
+                        </td>
+                        <td style={styles.td}>
+                          <span style={styles.priceVal}>${Number(log.precio).toLocaleString('es-CO')}</span>
+                        </td>
+                        <td style={styles.td}>
+                          <div style={styles.rowFlex}>
+                            <ImageIcon size={12} color="var(--primary)" />
+                            <strong>{log.files_count}</strong>
+                          </div>
+                        </td>
+                        <td style={styles.td}>
+                          <EtiquetaEstado situacion={situacion} />
+                        </td>
+                        <td style={{ ...styles.td, fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
+                          <div style={styles.rowFlex}>
+                            <Calendar size={12} color="var(--text-muted)" />
+                            <span>{fecha(log.created_at)}</span>
+                          </div>
+                        </td>
+                        <td style={{ ...styles.td, textAlign: 'right' }}>
+                          <button
+                            type="button"
+                            onClick={() => alternar(log.id)}
+                            style={styles.payloadToggleBtn}
+                            aria-expanded={estaAbierto}
+                          >
+                            {estaAbierto ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            {estaAbierto ? 'Cerrar' : 'Ver'}
+                          </button>
+                        </td>
+                      </tr>
+                      {estaAbierto && (
+                        <tr>
+                          <td colSpan={7} style={styles.celdaFicha}>
+                            <Ficha log={log} situacion={situacion} isAdmin={isAdmin} />
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
               </tbody>
             </table>
           </div>
 
-          {/* VISTA MÓVIL (Lista de Tarjetas Responsivas) */}
+          {/* VISTA MÓVIL */}
           <div style={styles.mobileListContainer} className="mobile-only">
             {logs.map((log) => {
-              const dateStr = new Date(log.created_at).toLocaleString('es-CO', {
-                day: '2-digit',
-                month: '2-digit',
-                year: 'numeric',
-                hour: '2-digit',
-                minute: '2-digit'
-              });
-
+              const situacion = situacionDe(log);
+              const estaAbierto = abierto === log.id;
               return (
                 <div key={log.id} style={styles.mobileCard}>
-                  {/* Fila Título & Precio */}
                   <div style={styles.mobileCardHeader}>
                     <h4 style={styles.mobileCardTitle}>{log.titulo_captacion}</h4>
-                    <span style={styles.priceVal}>
-                      ${Number(log.precio).toLocaleString('es-CO')}
-                    </span>
+                    <span style={styles.priceVal}>${Number(log.precio).toLocaleString('es-CO')}</span>
                   </div>
 
-                  {/* Fila Meta (Asesor y Fecha) */}
                   <div style={styles.mobileCardMeta}>
                     <div style={styles.mobileMetaItem}>
                       <User size={12} color="var(--text-secondary)" />
@@ -208,81 +350,24 @@ export default function LogsWebhookTable({ logs }: LogsWebhookTableProps) {
                     </div>
                     <div style={styles.mobileMetaItem}>
                       <Calendar size={12} color="var(--text-muted)" />
-                      <span>{dateStr}</span>
+                      <span>{fecha(log.created_at)}</span>
                     </div>
                   </div>
 
-                  {/* Dos columnas de información (Fotos y Peso) */}
-                  <div style={styles.mobileCardStats}>
-                    <div style={styles.mobileStatCol}>
-                      <div style={styles.rowFlex}>
-                        <Image size={12} color="var(--primary)" />
-                        <span style={{ fontSize: '0.8rem' }}>Fotos: <strong>{log.files_count}</strong></span>
-                      </div>
-                    </div>
-                    <div style={styles.mobileStatCol}>
-                      <span style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontFamily: 'monospace' }}>
-                        Peso: {formatBytes(log.files_size_bytes)}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Fila de acciones y estado */}
                   <div style={styles.mobileCardActions}>
-                    <div>
-                      {log.estado === 'enviando' && (
-                        <span className="badge badge-warning" style={styles.statusBadge}>
-                          <Loader2 size={10} className="spin-anim" style={{ marginRight: 3 }} />
-                          Enviando
-                        </span>
-                      )}
-                      {log.estado === 'exito' && (
-                        <span className="badge badge-success" style={styles.statusBadge}>
-                          <CheckCircle2 size={10} style={{ marginRight: 3 }} />
-                          Éxito
-                        </span>
-                      )}
-                      {log.estado === 'fallido' && (
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
-                          <span 
-                            onClick={() => setSelectedError(log.error_detalles || 'Error de timeout o conexión desconocido.')}
-                            className="badge badge-danger" 
-                            style={{ ...styles.statusBadge, cursor: 'pointer' }}
-                            title="Haz clic para ver el error"
-                          >
-                            <XCircle size={10} style={{ marginRight: 3 }} />
-                            Falló
-                          </span>
-                          <button 
-                            type="button"
-                            onClick={() => setSelectedError(log.error_detalles || 'Error desconocido.')}
-                            style={styles.helpBtn}
-                            title="Ver detalles de la falla"
-                          >
-                            <HelpCircle size={12} />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-
+                    <EtiquetaEstado situacion={situacion} />
                     <button
                       type="button"
-                      onClick={() => setExpandedPayloadId(prev => (prev === log.id ? null : log.id))}
+                      onClick={() => alternar(log.id)}
                       style={styles.payloadToggleBtn}
+                      aria-expanded={estaAbierto}
                     >
-                      <FileText size={12} style={{ marginRight: 4 }} />
-                      {expandedPayloadId === log.id ? 'Ocultar JSON' : 'Ver JSON'}
+                      <FileText size={12} />
+                      {estaAbierto ? 'Cerrar ficha' : `Ver ficha · ${log.files_count} ${log.files_count === 1 ? 'foto' : 'fotos'}`}
                     </button>
                   </div>
 
-                  {/* Detalles del Payload JSON (desplegable) */}
-                  {expandedPayloadId === log.id && (
-                    <div style={styles.mobilePayloadContainer} className="animate-fade-in">
-                      <pre style={styles.mobilePayloadPre}>
-                        {JSON.stringify(log.payload, null, 2)}
-                      </pre>
-                    </div>
-                  )}
+                  {estaAbierto && <Ficha log={log} situacion={situacion} isAdmin={isAdmin} />}
                 </div>
               );
             })}
@@ -333,7 +418,7 @@ const styles: Record<string, React.CSSProperties> = {
     borderBottom: '1px solid var(--border-color)',
   },
   th: {
-    padding: '0.9rem 1.25rem',
+    padding: '0.9rem 0.6rem',
     fontSize: '0.78rem',
     fontWeight: '700',
     color: 'var(--text-secondary)',
@@ -345,7 +430,7 @@ const styles: Record<string, React.CSSProperties> = {
     transition: 'background-color var(--transition-fast)',
   },
   td: {
-    padding: '0.9rem 1.25rem',
+    padding: '0.9rem 0.6rem',
     fontSize: '0.82rem',
     color: 'var(--text-primary)',
     verticalAlign: 'middle',
@@ -353,11 +438,16 @@ const styles: Record<string, React.CSSProperties> = {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
   },
+  celdaFicha: {
+    padding: '0 0.9rem 1.1rem',
+    backgroundColor: 'var(--bg-secondary)',
+    borderBottom: '1px solid var(--border-color)',
+  },
   captacionTitle: {
     fontWeight: '600',
     color: 'var(--text-primary)',
     display: 'block',
-    maxWidth: '220px',
+    maxWidth: '230px',
     whiteSpace: 'nowrap',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -379,16 +469,7 @@ const styles: Record<string, React.CSSProperties> = {
     fontSize: '0.7rem',
     fontWeight: '700',
     borderRadius: '4px',
-  },
-  helpBtn: {
-    background: 'none',
-    border: 'none',
-    color: 'var(--text-muted)',
-    cursor: 'pointer',
-    padding: 0,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
+    whiteSpace: 'nowrap',
   },
   emptyLogs: {
     padding: '4rem 2rem',
@@ -398,43 +479,143 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     gap: '0.5rem',
   },
-  errorBanner: {
+  ficha: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '1rem',
+    paddingTop: '1rem',
+    whiteSpace: 'normal',
+  },
+  fichaColumnas: {
+    display: 'grid',
+    // min(…, 100%): en la tarjeta del celular no caben 260 px y el bloque se salía.
+    gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))',
+    gap: '1rem',
+  },
+  bloque: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '0.5rem',
+    padding: '0.9rem',
+    borderRadius: '10px',
+    backgroundColor: '#ffffff',
+    border: '1px solid var(--border-color)',
+    minWidth: 0,
+  },
+  bloqueCabecera: {
     display: 'flex',
     justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    padding: '1.25rem',
-    borderRadius: '12px',
-    backgroundColor: 'rgba(239, 68, 68, 0.05)',
-    border: '1px solid rgba(239, 68, 68, 0.15)',
-    gap: '1rem',
+    alignItems: 'center',
+    gap: '0.5rem',
     flexWrap: 'wrap',
   },
-  errorTitle: {
-    fontSize: '0.88rem',
+  bloqueTitulo: {
+    fontSize: '0.8rem',
     fontWeight: '700',
-    color: 'rgb(239, 68, 68)',
+    color: 'var(--text-primary)',
     margin: 0,
   },
-  errorText: {
+  textoPlano: {
+    margin: 0,
+    fontFamily: 'inherit',
+    fontSize: '0.8rem',
+    lineHeight: 1.5,
+    color: 'var(--text-primary)',
+    whiteSpace: 'pre-wrap',
+    wordBreak: 'break-word',
+  },
+  ayuda: {
+    fontSize: '0.74rem',
+    color: 'var(--text-muted)',
+    margin: 0,
+  },
+  galeria: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(84px, 1fr))',
+    gap: '0.5rem',
+  },
+  miniatura: {
+    display: 'block',
+    aspectRatio: '1 / 1',
+    borderRadius: '8px',
+    overflow: 'hidden',
+    border: '1px solid var(--border-color)',
+    backgroundColor: 'var(--bg-secondary)',
+  },
+  miniaturaImg: {
+    width: '100%',
+    height: '100%',
+    objectFit: 'cover',
+    display: 'block',
+  },
+  botonMenor: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.3rem',
+    padding: '0.3rem 0.6rem',
+    fontSize: '0.74rem',
+    fontWeight: '700',
+    color: 'var(--primary)',
+    backgroundColor: 'rgba(0, 171, 216, 0.06)',
+    border: 'none',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
+  botonReintentar: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '0.4rem',
+    marginTop: '0.6rem',
+    padding: '0.45rem 0.85rem',
+    fontSize: '0.78rem',
+    fontWeight: '700',
+    color: '#ffffff',
+    backgroundColor: 'rgb(220, 38, 38)',
+    border: 'none',
+    borderRadius: '6px',
+    cursor: 'pointer',
+  },
+  avisoFalla: {
+    display: 'flex',
+    gap: '0.6rem',
+    alignItems: 'flex-start',
+    padding: '0.9rem 1rem',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(239, 68, 68, 0.05)',
+    border: '1px solid rgba(239, 68, 68, 0.15)',
+  },
+  avisoSuave: {
+    padding: '0.9rem 1rem',
+    borderRadius: '10px',
+    backgroundColor: 'rgba(245, 158, 11, 0.06)',
+    border: '1px solid rgba(245, 158, 11, 0.2)',
+  },
+  avisoTitulo: {
+    fontSize: '0.84rem',
+    fontWeight: '700',
+    color: 'rgb(185, 28, 28)',
+    margin: 0,
+  },
+  avisoTexto: {
     fontSize: '0.8rem',
     color: 'var(--text-secondary)',
     margin: 0,
-    marginTop: '0.35rem',
+    marginTop: '0.25rem',
+    lineHeight: 1.45,
     wordBreak: 'break-word',
     whiteSpace: 'pre-wrap',
-    lineHeight: '1.4',
   },
-  closeErrorBtn: {
-    padding: '0.35rem 0.75rem',
-    borderRadius: '6px',
-    fontSize: '0.75rem',
-    fontWeight: '700',
-    color: 'rgb(239, 68, 68)',
-    backgroundColor: '#ffffff',
-    border: '1px solid rgba(239, 68, 68, 0.2)',
-    cursor: 'pointer',
-    transition: 'all var(--transition-fast)',
-    flexShrink: 0,
+  listaAvisos: {
+    margin: '0.35rem 0 0',
+    paddingLeft: '1.1rem',
+    fontSize: '0.78rem',
+    color: 'var(--text-secondary)',
+    lineHeight: 1.45,
+  },
+  respuesta: {
+    fontSize: '0.82rem',
+    fontWeight: '600',
+    margin: 0,
   },
   mobileCard: {
     display: 'flex',
@@ -475,28 +656,17 @@ const styles: Record<string, React.CSSProperties> = {
     alignItems: 'center',
     gap: '0.25rem',
   },
-  mobileCardStats: {
-    display: 'grid',
-    gridTemplateColumns: '1fr 1fr',
-    gap: '0.5rem',
-    backgroundColor: 'var(--bg-secondary)',
-    padding: '0.5rem 0.75rem',
-    borderRadius: '6px',
-  },
-  mobileStatCol: {
-    display: 'flex',
-    alignItems: 'center',
-  },
   mobileCardActions: {
     display: 'flex',
     justifyContent: 'space-between',
     alignItems: 'center',
-    marginTop: '0.25rem',
+    gap: '0.5rem',
+    flexWrap: 'wrap',
   },
   payloadToggleBtn: {
     display: 'inline-flex',
     alignItems: 'center',
-    background: 'none',
+    gap: '0.25rem',
     border: 'none',
     color: 'var(--primary)',
     fontSize: '0.75rem',
@@ -507,26 +677,9 @@ const styles: Record<string, React.CSSProperties> = {
     backgroundColor: 'rgba(0, 171, 216, 0.05)',
     transition: 'all var(--transition-fast)',
   },
-  mobilePayloadContainer: {
-    marginTop: '0.5rem',
-    padding: '0.75rem',
-    borderRadius: '8px',
-    backgroundColor: '#0f172a',
-    border: '1px solid #1e293b',
-    maxHeight: '200px',
-    overflowY: 'auto',
-  },
-  mobilePayloadPre: {
-    margin: 0,
-    fontSize: '0.7rem',
-    fontFamily: 'monospace',
-    color: '#38bdf8',
-    whiteSpace: 'pre-wrap',
-    wordBreak: 'break-all',
-  },
   mobileListContainer: {
     display: 'flex',
     flexDirection: 'column',
     gap: '0.75rem',
-  }
+  },
 };
