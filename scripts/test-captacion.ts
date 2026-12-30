@@ -4,7 +4,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { leerCamposCaptacion, textoFicha, textoPublicacion } from '../lib/captacion/ficha.ts';
+import { interpretarPrecio, leerCamposCaptacion, PRECIO_MINIMO, textoFicha, textoPublicacion } from '../lib/captacion/ficha.ts';
 import { construirPayloadNuby, crearPropiedadEnNuby, direccionParaNuby } from '../lib/captacion/nuby-crear.ts';
 
 const FOTO = (n: number) => `https://ejemplo.supabase.co/storage/v1/object/public/captaciones/foto-${n}.jpg`;
@@ -61,6 +61,25 @@ test('la ficha se lee igual del formulario que del registro guardado', () => {
   assert.equal(c.comodidades['Gimnasio'], false);
   assert.equal(c.observaciones, 'n/a');
   assert.deepEqual(c.fotos, [FOTO(1), FOTO(2)]);
+});
+
+test('el precio escrito con puntos de miles se lee completo', () => {
+  assert.equal(interpretarPrecio('1850000'), 1850000);
+  assert.equal(interpretarPrecio('1850.000'), 1850000);
+  assert.equal(interpretarPrecio('1.850.000'), 1850000);
+  assert.equal(interpretarPrecio('$ 1,850,000'), 1850000);
+  assert.equal(interpretarPrecio('1850000.50'), 1850000.5);
+  assert.ok(Number.isNaN(interpretarPrecio('')));
+  assert.ok(Number.isNaN(interpretarPrecio('un millón')));
+  // «1.850» queda en 1850: por debajo del mínimo, el formulario lo devuelve.
+  assert.ok(interpretarPrecio('1.850') < PRECIO_MINIMO);
+});
+
+test('a Nuby llega el precio completo aunque se haya escrito con punto', () => {
+  const c = leerCamposCaptacion((k) => ({ ...FORMULARIO, 'Precio(COP)': '1850.000' } as Record<string, unknown>)[k]);
+  assert.equal(c.precio, 1850000);
+  assert.equal(construirPayloadNuby(c).Propiedad.valor_arriendo, 1850000);
+  assert.match(textoPublicacion(c), /Precio: \$ 1\.850\.000/);
 });
 
 test('un sí/no como nombre de unidad se descarta', () => {

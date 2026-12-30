@@ -84,6 +84,21 @@ export function leerFotos(crudo: unknown): string[] {
   return lista.filter((u): u is string => typeof u === 'string' && /^https?:\/\//i.test(u.trim())).map((u) => u.trim());
 }
 
+/** Por debajo de esto un precio en pesos no es creíble: casi siempre le faltan ceros. */
+export const PRECIO_MINIMO = 100_000;
+
+/**
+ * Precio en pesos a partir de lo que se escribió. Un punto o una coma seguidos
+ * de tres cifras son separadores de miles («1850.000», «1.850.000» → 1850000):
+ * así se escribe a mano y, leído como decimal, llegaba a Nuby como $ 1.850.
+ */
+export function interpretarPrecio(crudo: unknown): number {
+  const limpio = String(crudo ?? '').replace(/[\s$]/g, '');
+  if (!limpio) return NaN;
+  if (/^\d+([.,]\d{3})+$/.test(limpio)) return Number(limpio.replace(/[.,]/g, ''));
+  return Number(limpio.replace(',', '.'));
+}
+
 /**
  * Lee los campos con los nombres del formulario. `leer` es `formData.get` al
  * registrar, o el `payload` guardado en `webhook_logs` al reintentar.
@@ -107,7 +122,7 @@ export function leerCamposCaptacion(leer: (llave: string) => unknown): CamposCap
     barrioId: entero(leer('Barrio_id')),
     municipio: texto(leer('Municipio')),
     precioTexto,
-    precio: Number(precioTexto),
+    precio: interpretarPrecio(precioTexto),
     asesor: texto(leer('Asesor')),
     asesorId: entero(leer('Asesor_id')),
     tipoOperacion: texto(leer('Tipo Operacion')),

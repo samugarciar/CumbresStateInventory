@@ -18,7 +18,7 @@ import {
   History,
 } from 'lucide-react';
 import { reintentarCaptacionEnNuby, type EstadoNuby } from '@/app/actions/captacion';
-import { leerCamposCaptacion, textoFicha, textoPublicacion } from '@/lib/captacion/ficha';
+import { interpretarPrecio, leerCamposCaptacion, textoFicha, textoPublicacion } from '@/lib/captacion/ficha';
 
 interface WebhookLog {
   id: string;
@@ -47,6 +47,13 @@ type Situacion =
   | { tipo: 'creado'; codigo: number; advertencias: string[] }
   | { tipo: 'sin_crear'; motivo: string; duplicada: boolean }
   | { tipo: 'anterior' };
+
+// El precio tal como se escribió («1850.000»), no el número que quedó en la columna:
+// los registros viejos lo guardaron leído como decimal.
+function precioDe(log: WebhookLog): number {
+  const escrito = interpretarPrecio(log.payload?.['Precio(COP)']);
+  return Number.isFinite(escrito) && escrito > 0 ? escrito : Number(log.precio) || 0;
+}
 
 function situacionDe(log: WebhookLog): Situacion {
   const nuby = (log.payload?._nuby ?? null) as Partial<EstadoNuby> | null;
@@ -288,7 +295,7 @@ export default function LogsWebhookTable({ logs, isAdmin }: LogsWebhookTableProp
                           </div>
                         </td>
                         <td style={styles.td}>
-                          <span style={styles.priceVal}>${Number(log.precio).toLocaleString('es-CO')}</span>
+                          <span style={styles.priceVal}>${precioDe(log).toLocaleString('es-CO')}</span>
                         </td>
                         <td style={styles.td}>
                           <div style={styles.rowFlex}>
@@ -340,7 +347,7 @@ export default function LogsWebhookTable({ logs, isAdmin }: LogsWebhookTableProp
                 <div key={log.id} style={styles.mobileCard}>
                   <div style={styles.mobileCardHeader}>
                     <h4 style={styles.mobileCardTitle}>{log.titulo_captacion}</h4>
-                    <span style={styles.priceVal}>${Number(log.precio).toLocaleString('es-CO')}</span>
+                    <span style={styles.priceVal}>${precioDe(log).toLocaleString('es-CO')}</span>
                   </div>
 
                   <div style={styles.mobileCardMeta}>

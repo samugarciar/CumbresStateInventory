@@ -4,9 +4,12 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/admin';
 import { revalidatePath } from 'next/cache';
 import { ASESOR_IDS_VALIDOS } from '@/lib/captacion/asesores';
-import { leerCamposCaptacion, type CamposCaptacion } from '@/lib/captacion/ficha';
+import { leerCamposCaptacion, PRECIO_MINIMO, type CamposCaptacion } from '@/lib/captacion/ficha';
 import { construirPayloadNuby, crearPropiedadEnNuby, type ResultadoNuby } from '@/lib/captacion/nuby-crear';
 import { getNubyConfig, obtenerTokenJWT } from '@/lib/nuby';
+
+const MENSAJE_PRECIO_INCOMPLETO =
+  'El precio parece incompleto. Escríbelo completo, en pesos y sin puntos: por ejemplo 1850000.';
 
 export interface ResultadoCaptacion {
   success: boolean;
@@ -126,6 +129,9 @@ export async function registrarCaptacion(
 
   if (isNaN(campos.precio) || campos.precio <= 0) {
     return { success: false, message: 'El precio debe ser un número positivo válido.' };
+  }
+  if (campos.precio < PRECIO_MINIMO) {
+    return { success: false, message: MENSAJE_PRECIO_INCOMPLETO };
   }
 
   const tiposOperacionValidos = ['arriendo', 'venta', 'venta y arriendo'];
@@ -286,6 +292,12 @@ export async function reintentarCaptacionEnNuby(logId: string): Promise<Resultad
 
   if (!campos.titulo || !campos.direccion) {
     return { success: false, message: 'Al registro le faltan datos (título o dirección) y no se puede enviar a Nuby.' };
+  }
+  if (!(campos.precio >= PRECIO_MINIMO)) {
+    return {
+      success: false,
+      message: `El precio guardado («${campos.precioTexto}») parece incompleto. Créalo a mano en Nuby con el precio correcto.`,
+    };
   }
 
   const resultado = await crearEnNuby(campos);

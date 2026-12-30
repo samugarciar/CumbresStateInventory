@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/client';
 import { BARRIOS_POR_MUNICIPIO } from '@/lib/captacion/barrios';
 import { ASESORES } from '@/lib/captacion/asesores';
 import { comprimirImagen } from '@/lib/comprimir-imagen';
+import { interpretarPrecio, PRECIO_MINIMO } from '@/lib/captacion/ficha';
 import { 
   Building2, 
   MapPin, 
@@ -166,6 +167,15 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
     }
 
     const formData = new FormData(e.currentTarget);
+
+    // Antes de subir las fotos: un precio al que le faltan ceros («1.850») no sigue.
+    if (!(interpretarPrecio(formData.get('Precio(COP)')) >= PRECIO_MINIMO)) {
+      setStatus({
+        success: false,
+        message: 'El precio parece incompleto. Escríbelo completo, en pesos y sin puntos: por ejemplo 1850000.',
+      });
+      return;
+    }
 
     startTransition(async () => {
       try {
@@ -566,7 +576,7 @@ export default function FormCaptarInmueble({ isAdmin, unidades }: FormCaptarInmu
                   type="number" 
                   name="Precio(COP)" 
                   className="form-input" 
-                  placeholder="Ej. 1500000" 
+                  placeholder="Ej. 1500000 (completo, sin puntos)" 
                   required 
                 />
               </div>

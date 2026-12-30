@@ -92,7 +92,7 @@ export function construirPayloadNuby(c: CamposCaptacion): PayloadNuby {
 
   const municipioId = MUNICIPIOS[sinTildes(c.municipio.toLowerCase())] || MUNICIPIOS.medellin;
   const estrato = c.estrato && c.estrato >= 1 && c.estrato <= 6 ? ESTRATO_BASE + c.estrato : ESTRATO_BASE + 2;
-  const precio = numero(c.precioTexto) || 0;
+  const precio = Number.isFinite(c.precio) && c.precio > 0 ? c.precio : 0;
   const direccion = direccionParaNuby(c);
 
   const Propiedad: PayloadNuby['Propiedad'] = {
